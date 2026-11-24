@@ -7,6 +7,7 @@
 # Caddy obtains the certificate automatically once the record resolves.
 #
 # Re-running replaces the instance (the Elastic IP and password are kept).
+# Required: DEMO_ALLOWED_CIDRS=<your.ip>/32   (443 is never opened to 0.0.0.0/0)
 set -euo pipefail
 cd "$(dirname "$0")"; source config.env
 ROOT="$(cd .. && pwd)"
@@ -41,14 +42,21 @@ if ! aws iam get-instance-profile --instance-profile-name "$ROLE" >/dev/null 2>&
   sleep 12   # IAM propagation
 fi
 
-echo "== security group (80/443 only; no SSH)"
+echo "== security group (443 restricted to $DEMO_ALLOWED_CIDRS; 80 for ACME; no SSH)"
 VPC="$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)"
 SG="$(aws ec2 describe-security-groups --filters Name=group-name,Values="$SG_NAME" Name=vpc-id,Values="$VPC" --query 'SecurityGroups[0].GroupId' --output text)"
 if [ "$SG" = "None" ]; then
   SG="$(aws ec2 create-security-group --group-name "$SG_NAME" --description "foundry-demo web" --vpc-id "$VPC" \
         --tag-specifications "ResourceType=security-group,Tags=[{Key=$TAG_KEY,Value=$TAG_VALUE},{Key=Name,Value=$SG_NAME}]" --query GroupId --output text)"
-  for p in 80 443; do aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port $p --cidr 0.0.0.0/0 >/dev/null; done
 fi
+# 443: only the viewer IP(s) in DEMO_ALLOWED_CIDRS (comma-separated /32s); never 0.0.0.0/0 (security scanners flag it).
+# 80: open, because Let's Encrypt HTTP-01 (issuance + renewal) must reach Caddy. Caddy only redirects to HTTPS there.
+: "${DEMO_ALLOWED_CIDRS:?set DEMO_ALLOWED_CIDRS, e.g. 203.0.113.7/32 (who may open https://$DEMO_DOMAIN)}"
+aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 80 --cidr 0.0.0.0/0 >/dev/null 2>&1 || true
+for c in ${DEMO_ALLOWED_CIDRS//,/ }; do
+  aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 443 --cidr "$c" >/dev/null 2>&1 || true
+done
+aws ec2 revoke-security-group-ingress --group-id "$SG" --protocol tcp --port 443 --cidr 0.0.0.0/0 >/dev/null 2>&1 || true
 
 echo "== elastic ip"
 ALLOC="$(aws ec2 describe-addresses --filters Name=tag:Name,Values="$NAME" --query 'Addresses[0].AllocationId' --output text)"
