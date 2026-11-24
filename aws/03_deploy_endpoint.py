@@ -54,7 +54,7 @@ def main():
                     "CompressionType": "None"}},
                 "Environment": {
                     "HF_MODEL_ID": "/opt/ml/model",
-                    "OPTION_DTYPE": "bf16",
+                    "OPTION_DTYPE": "fp16" if args.instance_type.startswith("ml.g4dn") else "bf16",  # T4 has no bf16
                     "OPTION_MAX_MODEL_LEN": str(args.max_model_len),
                     "OPTION_TENSOR_PARALLEL_DEGREE": "1",
                     "OPTION_ROLLING_BATCH": "vllm",
