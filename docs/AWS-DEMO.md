@@ -1,0 +1,100 @@
+# Running Foundry + Antares + CodeGuard on your own AWS (Mumbai, ap-south-1)
+
+Everything runs in one AWS account. Nothing needs a Cursor license or a Mac.
+
+```
+ browser ──HTTPS──▶ demo.<your-domain>  (EC2 + Elastic IP, Caddy TLS + basic auth)
+                         │  demo_app (FastAPI) runs the pipeline on PyGoat
+          ┌──────────────┼──────────────────────────────┐
+          ▼              ▼                              ▼
+  Antares-1B on     Foundry LLM calls              CodeGuard rules +
+  SageMaker (vLLM,  Amazon Bedrock                 rule-gaps.jsonl
+  GPU endpoint)     global.anthropic.claude-opus-5-5   ▶ S3 bucket
+```
+
+| Piece | What | Where |
+|---|---|---|
+| Antares-1B | `fdtn-ai/antares-1b` (Apache-2.0, gated on HF) served by vLLM (AWS LMI container) | SageMaker real-time endpoint `foundry-demo-antares-1b*` |
+| Foundry LLM | new `bedrock` backend in `foundry_poc/llm.py` (Converse API) | Bedrock, model `global.anthropic.claude-opus-5-5` |
+| `localize` | unchanged Antares CLI → local SigV4 proxy (`foundry_poc/sagemaker_proxy.py`) → SageMaker | `foundry localize --sagemaker-endpoint NAME` |
+| CodeGuard | `rules/*.yaml`, generated CodeGuard rules, `rule-gaps.jsonl` | `s3://foundry-demo-<account>-ap-south-1/codeguard/` |
+| Demo UI | `demo_app/` | EC2 `t3.large` behind Caddy |
+
+All resources are named `foundry-demo-*` and tagged `project=foundry-demo`.
+
+## Prerequisites (one-time, console steps)
+
+1. **IAM user** with a scoped policy; export `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION=ap-south-1` as plain environment variables.
+2. **Bedrock model access** for Anthropic models in ap-south-1. Verify: `aws bedrock-runtime converse --model-id global.anthropic.claude-opus-5-5 ...`. Your organisation's SCPs may block some models (Fable models were blocked in our account).
+3. **SageMaker quota** `ml.g5.xlarge for endpoint usage` ≥ 1.
+4. **Hugging Face**: accept the terms at <https://huggingface.co/fdtn-ai/antares-1b>, then `export HF_TOKEN=<read token>`.
+5. Python 3.11+ and the AWS CLI (`pip install awscli boto3 huggingface_hub`).
+
+> **Data residency.** `global.*` Bedrock profiles may route inference outside India. For an "everything stays in India" story use `in.anthropic.claude-opus-5` (one version older) via `FOUNDRY_BEDROCK_MODEL`.
+
+## Build
+
+```bash
+aws/01_bootstrap.sh                 # S3 bucket (private, encrypted, versioned) + SageMaker role
+HF_TOKEN=... aws/02_upload_weights.sh   # HF → local → s3://…/models/antares-1b/ (3.4 GB)
+python aws/03_deploy_endpoint.py --smoke   # SageMaker endpoint, waits until InService
+aws/04_sync_rules.sh                # rules/*.yaml + rule-gaps.jsonl → S3
+aws/05_deploy_demo_host.sh          # EC2 + Elastic IP + Caddy + demo app
+```
+
+**GPU capacity.** AWS can return `InsufficientInstanceCapacity` for `ml.g5.xlarge` (it did, after a ~30 min wait). Run a second attempt in parallel on a different type, keep whichever comes up and delete the other:
+
+```bash
+python aws/03_deploy_endpoint.py --instance-type ml.g6.xlarge --suffix=-g6 --smoke
+```
+Point the app at the winner with `SM_ENDPOINT` (and `FOUNDRY_ANTARES_SAGEMAKER_ENDPOINT` for the CLI).
+
+### Domain (Cloudflare)
+
+`05_deploy_demo_host.sh` prints an Elastic IP. In Cloudflare add **A `demo` → that IP, DNS only (grey cloud)**. Caddy fetches a Let's Encrypt certificate automatically once it resolves (give it a minute). Login is user `demo` with the password in `.antares/demo-password`. Keep the record grey until HTTPS works; if you later turn the proxy on, set Cloudflare SSL mode to *Full (strict)*.
+
+## Demo script: CWE-78 on PyGoat
+
+Open the site and click **Run demo** with `CWE-78`, or run the same thing from a terminal:
+
+```bash
+bash scripts/fetch_target.sh pygoat
+export FOUNDRY_LLM=bedrock FOUNDRY_ANTARES_SAGEMAKER_ENDPOINT=foundry-demo-antares-1b
+python -m foundry_poc.cli --config config-pygoat-aws.yaml localize --cwe CWE-78 --limit 40
+python -m foundry_poc.cli --config config-pygoat-aws.yaml synthesize --cwe CWE-78
+aws/04_sync_rules.sh out-pygoat-aws/rule-gaps.jsonl
+```
+
+Talk track:
+
+1. **Antares (SageMaker) finds WHERE.** A 1B model, hosted by you, returns a ranked file shortlist for CWE-78 in under a minute. Show the endpoint in the SageMaker console: your account, your region.
+2. **Foundry (Bedrock) proves WHAT.** The governed pipeline runs only on the narrowed scope and reports evidence-backed, verified findings (`subprocess.Popen(..., shell=True)` in PyGoat's command-injection lab). Show the token count: smaller scope, smaller bill.
+3. **CodeGuard prevents the next one.** Rule gaps become prevention rules, published to S3 where any coding assistant can load them. Show the objects under `codeguard/`.
+
+## Cost (approximate; check current pricing)
+
+* SageMaker `ml.g5.xlarge`/`ml.g6.xlarge`: ~US$1+/hour while the endpoint exists.
+* EC2 `t3.large` + Elastic IP: well under US$0.2/hour.
+* Bedrock: pay per token; the app caps each run (`--limit`, and `budget.max_tokens` in `config-pygoat-aws.yaml`).
+
+**Delete the endpoint when you are not demoing**: `aws/teardown.sh`.
+
+## Teardown (one command)
+
+```bash
+aws/teardown.sh            # lists everything, asks you to type "delete"
+aws/teardown.sh --yes      # no prompt
+KEEP_BUCKET=1 aws/teardown.sh --yes   # keep weights + rules in S3
+```
+Then remove the Cloudflare A record.
+
+## Security notes
+
+* The demo site spends Bedrock tokens: it sits behind basic auth, runs one job at a time, and the instance role is scoped to this endpoint, this bucket and Anthropic models.
+* Rotate the Hugging Face token and the IAM keys after the demo.
+* Only ports 80/443 are open; there is no SSH (instance boot log: `aws ec2 get-console-output`).
+
+## Limits of this build
+
+* `prevention` and `baseline` still use the Cursor SDK directly (`FOUNDRY_LLM=bedrock` covers `run`, `localize`, `synthesize`).
+* The endpoint is a single instance with no autoscaling.

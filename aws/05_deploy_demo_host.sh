@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Deploy the demo host: EC2 + Elastic IP running the demo web app, with Caddy
+# providing HTTPS (Let's Encrypt) and basic auth for $DEMO_DOMAIN.
+#
+# After it finishes, create ONE DNS record in Cloudflare (DNS only / grey cloud):
+#     A   demo   <Elastic IP printed at the end>
+# Caddy obtains the certificate automatically once the record resolves.
+#
+# Re-running replaces the instance (the Elastic IP and password are kept).
+set -euo pipefail
+cd "$(dirname "$0")"; source config.env
+ROOT="$(cd .. && pwd)"
+DEMO_DOMAIN="${DEMO_DOMAIN:-demo.ciscolivelab.com}"
+NAME="${PREFIX}-demo-host"; SG_NAME="${PREFIX}-demo-sg"; ROLE="${PREFIX}-demo-host-role"
+INSTANCE_TYPE="${DEMO_INSTANCE_TYPE:-t3.large}"
+TAGS="Key=$TAG_KEY,Value=$TAG_VALUE"
+PWFILE="$ROOT/.antares/demo-password"   # gitignored
+
+echo "== app bundle -> s3://$BUCKET/app/"
+TMP="$(mktemp -d)"
+( cd "$ROOT" && { git ls-files -co --exclude-standard; find .antares/cli -type f -not -path '*/__pycache__/*' -not -path '*/tests/*'; } \
+    | grep -Ev '^(out|out-[a-z-]+|targets|\.venv)/' | sort -u | tar -czf "$TMP/app.tgz" -T - )
+aws s3 cp "$TMP/app.tgz" "s3://$BUCKET/app/foundry-demo-app.tgz" --only-show-errors
+
+echo "== basic-auth password"
+if [ ! -f "$PWFILE" ]; then python3 -c "import secrets;print(secrets.token_urlsafe(14))" > "$PWFILE"; chmod 600 "$PWFILE"; fi
+HASH="$(python3 -c "import bcrypt,sys;print(bcrypt.hashpw(open('$PWFILE').read().strip().encode(),bcrypt.gensalt(10)).decode())")"
+
+echo "== instance role"
+if ! aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then
+  aws iam create-role --role-name "$ROLE" --tags "$TAGS" --assume-role-policy-document \
+   '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >/dev/null
+fi
+aws iam put-role-policy --role-name "$ROLE" --policy-name "${PREFIX}-demo-host" --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[
+ {\"Effect\":\"Allow\",\"Action\":[\"bedrock:InvokeModel\",\"bedrock:InvokeModelWithResponseStream\"],\"Resource\":[\"arn:aws:bedrock:*::foundation-model/anthropic.*\",\"arn:aws:bedrock:*:$ACCOUNT_ID:inference-profile/*\"]},
+ {\"Effect\":\"Allow\",\"Action\":[\"sagemaker:InvokeEndpoint\",\"sagemaker:DescribeEndpoint\"],\"Resource\":\"arn:aws:sagemaker:$AWS_DEFAULT_REGION:$ACCOUNT_ID:endpoint/$SM_ENDPOINT\"},
+ {\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"s3:PutObject\",\"s3:ListBucket\"],\"Resource\":[\"arn:aws:s3:::$BUCKET\",\"arn:aws:s3:::$BUCKET/*\"]}]}"
+if ! aws iam get-instance-profile --instance-profile-name "$ROLE" >/dev/null 2>&1; then
+  aws iam create-instance-profile --instance-profile-name "$ROLE" --tags "$TAGS" >/dev/null
+  aws iam add-role-to-instance-profile --instance-profile-name "$ROLE" --role-name "$ROLE"
+  sleep 12   # IAM propagation
+fi
+
+echo "== security group (80/443 only; no SSH)"
+VPC="$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)"
+SG="$(aws ec2 describe-security-groups --filters Name=group-name,Values="$SG_NAME" Name=vpc-id,Values="$VPC" --query 'SecurityGroups[0].GroupId' --output text)"
+if [ "$SG" = "None" ]; then
+  SG="$(aws ec2 create-security-group --group-name "$SG_NAME" --description "foundry-demo web" --vpc-id "$VPC" \
+        --tag-specifications "ResourceType=security-group,Tags=[{Key=$TAG_KEY,Value=$TAG_VALUE},{Key=Name,Value=$SG_NAME}]" --query GroupId --output text)"
+  for p in 80 443; do aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port $p --cidr 0.0.0.0/0 >/dev/null; done
+fi
+
+echo "== elastic ip"
+ALLOC="$(aws ec2 describe-addresses --filters Name=tag:Name,Values="$NAME" --query 'Addresses[0].AllocationId' --output text)"
+if [ "$ALLOC" = "None" ]; then
+  ALLOC="$(aws ec2 allocate-address --domain vpc --tag-specifications "ResourceType=elastic-ip,Tags=[{Key=$TAG_KEY,Value=$TAG_VALUE},{Key=Name,Value=$NAME}]" --query AllocationId --output text)"
+fi
+EIP="$(aws ec2 describe-addresses --allocation-ids "$ALLOC" --query 'Addresses[0].PublicIp' --output text)"
+
+echo "== replace any existing instance"
+OLD="$(aws ec2 describe-instances --filters Name=tag:Name,Values="$NAME" Name=instance-state-name,Values=pending,running,stopped --query 'Reservations[].Instances[].InstanceId' --output text)"
+[ -n "$OLD" ] && { aws ec2 terminate-instances --instance-ids $OLD >/dev/null; aws ec2 wait instance-terminated --instance-ids $OLD; }
+
+cat > "$TMP/userdata.sh" <<UD
+#!/bin/bash
+exec > >(tee /var/log/foundry-demo-boot.log) 2>&1
+set -eux
+dnf install -y python3.11 python3.11-pip git tar gzip
+useradd -m demo || true
+install -d -o demo -g demo /opt/foundry
+aws s3 cp s3://$BUCKET/app/foundry-demo-app.tgz /tmp/app.tgz --region $AWS_DEFAULT_REGION
+tar -xzf /tmp/app.tgz -C /opt/foundry && chown -R demo:demo /opt/foundry
+sudo -u demo bash -lc 'cd /opt/foundry && python3.11 -m venv .venv && . .venv/bin/activate && pip install -q -r requirements.txt fastapi "uvicorn[standard]" huggingface_hub && pip install -q -e .antares/cli && bash scripts/fetch_target.sh pygoat'
+cat > /etc/systemd/system/foundry-demo.service <<SVC
+[Unit]
+Description=Foundry+Antares+CodeGuard demo app
+After=network-online.target
+[Service]
+User=demo
+WorkingDirectory=/opt/foundry
+Environment=AWS_DEFAULT_REGION=$AWS_DEFAULT_REGION
+Environment=BUCKET=$BUCKET
+Environment=SM_ENDPOINT=$SM_ENDPOINT
+Environment=RULES_PREFIX=$RULES_PREFIX
+Environment=FOUNDRY_LLM=bedrock
+Environment=FOUNDRY_BEDROCK_MODEL=$BEDROCK_MODEL_ID
+ExecStart=/opt/foundry/.venv/bin/uvicorn demo_app.app:app --host 127.0.0.1 --port 8000
+Restart=always
+[Install]
+WantedBy=multi-user.target
+SVC
+curl -fsSL https://github.com/caddyserver/caddy/releases/download/v2.8.4/caddy_2.8.4_linux_amd64.tar.gz | tar -xz -C /usr/local/bin caddy
+useradd --system --home /var/lib/caddy --create-home caddy || true
+install -d /etc/caddy
+cat > /etc/caddy/Caddyfile <<CF
+$DEMO_DOMAIN {
+  basic_auth {
+    demo $HASH
+  }
+  reverse_proxy 127.0.0.1:8000 {
+    flush_interval -1
+  }
+}
+CF
+cat > /etc/systemd/system/caddy.service <<SVC
+[Unit]
+Description=Caddy
+After=network-online.target
+[Service]
+User=caddy
+ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=always
+[Install]
+WantedBy=multi-user.target
+SVC
+systemctl daemon-reload
+systemctl enable --now foundry-demo caddy
+UD
+
+echo "== launch $INSTANCE_TYPE"
+IID="$(aws ec2 run-instances --image-id resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+  --instance-type "$INSTANCE_TYPE" --security-group-ids "$SG" --iam-instance-profile Name="$ROLE" \
+  --metadata-options HttpTokens=required,HttpPutResponseHopLimit=2 \
+  --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=30,VolumeType=gp3,Encrypted=true}' \
+  --user-data "file://$TMP/userdata.sh" \
+  --tag-specifications "ResourceType=instance,Tags=[{Key=$TAG_KEY,Value=$TAG_VALUE},{Key=Name,Value=$NAME}]" "ResourceType=volume,Tags=[{Key=$TAG_KEY,Value=$TAG_VALUE}]" \
+  --query 'Instances[0].InstanceId' --output text)"
+aws ec2 wait instance-running --instance-ids "$IID"
+aws ec2 associate-address --instance-id "$IID" --allocation-id "$ALLOC" >/dev/null
+rm -rf "$TMP"
+
+cat <<EOF
+
+ Instance:  $IID   (boot log: aws ec2 get-console-output --instance-id $IID --latest --output text)
+ Elastic IP: $EIP
+ URL:        https://$DEMO_DOMAIN
+ Login:      user "demo", password in $PWFILE
+
+ ==> In Cloudflare DNS add:  Type A | Name demo | Content $EIP | Proxy status: DNS only (grey cloud)
+     (Leave it grey until the certificate is issued; then orange is fine if SSL mode is Full.)
+EOF
