@@ -1,0 +1,53 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Sid": "Identity", "Effect": "Allow", "Action": ["sts:GetCallerIdentity"], "Resource": "*" },
+
+    { "Sid": "BedrockAnyRegion", "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:Converse", "bedrock:ConverseStream",
+                 "bedrock:ListInferenceProfiles", "bedrock:GetInferenceProfile", "bedrock:ListFoundationModels", "bedrock:GetFoundationModel"],
+      "Resource": "*" },
+
+    { "Sid": "SageMakerAnyRegion", "Effect": "Allow",
+      "Action": ["sagemaker:CreateModel", "sagemaker:DeleteModel", "sagemaker:DescribeModel", "sagemaker:ListModels",
+                 "sagemaker:CreateEndpointConfig", "sagemaker:DeleteEndpointConfig", "sagemaker:DescribeEndpointConfig", "sagemaker:ListEndpointConfigs",
+                 "sagemaker:CreateEndpoint", "sagemaker:DeleteEndpoint", "sagemaker:DescribeEndpoint", "sagemaker:ListEndpoints", "sagemaker:UpdateEndpoint",
+                 "sagemaker:InvokeEndpoint", "sagemaker:AddTags", "sagemaker:ListTags"],
+      "Resource": "*" },
+
+    { "Sid": "ServiceQuotasRead", "Effect": "Allow",
+      "Action": ["servicequotas:ListServiceQuotas", "servicequotas:GetServiceQuota", "servicequotas:ListAWSDefaultServiceQuotas",
+                 "servicequotas:RequestServiceQuotaIncrease", "servicequotas:ListRequestedServiceQuotaChangeHistory"],
+      "Resource": "*" },
+
+    { "Sid": "S3DemoBuckets", "Effect": "Allow",
+      "Action": ["s3:CreateBucket", "s3:DeleteBucket", "s3:ListBucket", "s3:ListBucketVersions", "s3:GetBucketLocation",
+                 "s3:PutBucketTagging", "s3:PutBucketVersioning", "s3:PutEncryptionConfiguration", "s3:PutBucketPublicAccessBlock",
+                 "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"],
+      "Resource": ["arn:aws:s3:::foundry-demo-*", "arn:aws:s3:::foundry-demo-*/*"] },
+    { "Sid": "S3List", "Effect": "Allow", "Action": ["s3:ListAllMyBuckets"], "Resource": "*" },
+
+    { "Sid": "Ec2DemoHostAnyRegion", "Effect": "Allow",
+      "Action": ["ec2:RunInstances", "ec2:TerminateInstances", "ec2:DescribeInstances", "ec2:DescribeInstanceStatus", "ec2:GetConsoleOutput",
+                 "ec2:AllocateAddress", "ec2:ReleaseAddress", "ec2:AssociateAddress", "ec2:DisassociateAddress", "ec2:DescribeAddresses",
+                 "ec2:CreateSecurityGroup", "ec2:DeleteSecurityGroup", "ec2:AuthorizeSecurityGroupIngress", "ec2:DescribeSecurityGroups",
+                 "ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeImages", "ec2:DescribeInstanceTypes", "ec2:DescribeAvailabilityZones",
+                 "ec2:CreateTags", "ec2:DescribeTags", "ec2:DescribeVolumes"],
+      "Resource": "*" },
+    { "Sid": "AmiLookup", "Effect": "Allow", "Action": ["ssm:GetParameter", "ssm:GetParameters"],
+      "Resource": "arn:aws:ssm:*::parameter/aws/service/ami-amazon-linux-latest/*" },
+
+    { "Sid": "IamForDemoRolesOnly", "Effect": "Allow",
+      "Action": ["iam:CreateRole", "iam:DeleteRole", "iam:GetRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:ListRolePolicies", "iam:TagRole",
+                 "iam:CreateInstanceProfile", "iam:DeleteInstanceProfile", "iam:GetInstanceProfile", "iam:AddRoleToInstanceProfile",
+                 "iam:RemoveRoleFromInstanceProfile", "iam:TagInstanceProfile"],
+      "Resource": ["arn:aws:iam::*:role/foundry-demo-*", "arn:aws:iam::*:instance-profile/foundry-demo-*"] },
+    { "Sid": "PassDemoRoles", "Effect": "Allow", "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::*:role/foundry-demo-*",
+      "Condition": { "StringEquals": { "iam:PassedToService": ["sagemaker.amazonaws.com", "ec2.amazonaws.com"] } } },
+
+    { "Sid": "LogsRead", "Effect": "Allow",
+      "Action": ["logs:DescribeLogGroups", "logs:DescribeLogStreams", "logs:GetLogEvents", "logs:FilterLogEvents"],
+      "Resource": "*" }
+  ]
+}

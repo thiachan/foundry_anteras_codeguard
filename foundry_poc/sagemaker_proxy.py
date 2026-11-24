@@ -14,11 +14,35 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEFAULT_PORT = 8080
 SERVED_MODEL = "antares-1b"
+
+
+# Max prompt tokens the endpoint was deployed with (OPTION_MAX_MODEL_LEN).
+MAX_MODEL_LEN = int(os.environ.get("MAX_MODEL_LEN", "65536"))
+_PARAM_MAP = {"max_tokens": "max_new_tokens", "temperature": "temperature", "top_p": "top_p",
+              "repetition_penalty": "repetition_penalty", "frequency_penalty": "frequency_penalty",
+              "presence_penalty": "presence_penalty", "stop": "stop", "seed": "seed"}
+
+
+def to_lmi(payload: dict) -> dict:
+    """OpenAI /v1/completions body -> LMI (vLLM) native {"inputs", "parameters"} body."""
+    params = {dst: payload[src] for src, dst in _PARAM_MAP.items() if payload.get(src) is not None}
+    params["return_full_text"] = False
+    return {"inputs": payload["prompt"], "parameters": params}
+
+
+def from_lmi(model: str, raw: bytes, prompt: str) -> dict:
+    """LMI response -> OpenAI completion object."""
+    text = json.loads(raw).get("generated_text", "")
+    return {"id": "cmpl-sagemaker", "object": "text_completion", "created": int(time.time()), "model": model,
+            "choices": [{"index": 0, "text": text, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": len(prompt) // 3, "completion_tokens": len(text) // 3}}
 
 
 def make_handler(endpoint: str, region: str | None, served_model: str):
@@ -51,16 +75,27 @@ def make_handler(endpoint: str, region: str | None, served_model: str):
                 self._send(404, b'{"error":"not found"}')
 
         def do_POST(self):
-            if not self.path.rstrip("/").endswith(("/completions", "/chat/completions")):
-                return self._send(404, b'{"error":"not found"}')
+            if not self.path.rstrip("/").endswith("/completions") or self.path.rstrip("/").endswith("/chat/completions"):
+                return self._send(404, b'{"error":"only /v1/completions is proxied"}')
             payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-            payload.pop("stream", None)  # the CLI does not stream; SageMaker invoke is non-streaming here
+            prompt = payload.get("prompt", "")
+            if isinstance(prompt, list):
+                prompt = prompt[0] if prompt else ""
+            payload["prompt"] = prompt
             try:
                 r = rt.invoke_endpoint(EndpointName=endpoint, ContentType="application/json",
-                                       Accept="application/json", Body=json.dumps(payload))
-                self._send(200, r["Body"].read())
+                                       Accept="application/json", Body=json.dumps(to_lmi(payload)))
+                completion = from_lmi(served_model, r["Body"].read(), prompt)
             except Exception as e:  # noqa: BLE001
-                self._send(502, json.dumps({"error": f"{type(e).__name__}: {e}"}).encode())
+                msg = str(e)
+                if "424" in msg and len(prompt) // 2 > MAX_MODEL_LEN:   # LMI hides the cause behind a 424
+                    return self._send(400, json.dumps({"error": {"message":
+                        f"maximum context length is {MAX_MODEL_LEN} tokens; prompt is too long"}}).encode())
+                return self._send(502, json.dumps({"error": f"{type(e).__name__}: {msg}"}).encode())
+            if payload.get("stream"):   # the Antares CLI always asks for SSE; send the whole text as one event
+                body = (f"data: {json.dumps(completion)}\n\ndata: [DONE]\n\n").encode()
+                return self._send(200, body, "text/event-stream")
+            self._send(200, json.dumps(completion).encode())
 
     return Handler
 

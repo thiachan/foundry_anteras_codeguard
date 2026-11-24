@@ -205,6 +205,7 @@ def localize_and_run(
         from .sagemaker_proxy import serve
         port = int(endpoint.split("://", 1)[-1].split("/", 1)[0].rsplit(":", 1)[-1])
         serve(sagemaker_endpoint, port=port, background=True)
+        model = model or os.environ.get("ANTARES_MODEL") or "antares-1b"   # CLI requires an explicit model id
         print(f"  Antares served by SageMaker endpoint {sagemaker_endpoint} via 127.0.0.1:{port}")
 
     # --- 1. Check prerequisites ---

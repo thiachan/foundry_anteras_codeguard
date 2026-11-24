@@ -33,10 +33,10 @@ if ! aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then
 fi
 aws iam put-role-policy --role-name "$ROLE" --policy-name "${PREFIX}-demo-host" --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[
  {\"Effect\":\"Allow\",\"Action\":[\"bedrock:InvokeModel\",\"bedrock:InvokeModelWithResponseStream\"],\"Resource\":[\"arn:aws:bedrock:*::foundation-model/anthropic.*\",\"arn:aws:bedrock:*:$ACCOUNT_ID:inference-profile/*\"]},
- {\"Effect\":\"Allow\",\"Action\":[\"sagemaker:InvokeEndpoint\",\"sagemaker:DescribeEndpoint\"],\"Resource\":\"arn:aws:sagemaker:$AWS_DEFAULT_REGION:$ACCOUNT_ID:endpoint/$SM_ENDPOINT\"},
+ {\"Effect\":\"Allow\",\"Action\":[\"sagemaker:InvokeEndpoint\",\"sagemaker:DescribeEndpoint\"],\"Resource\":\"arn:aws:sagemaker:$AWS_DEFAULT_REGION:$ACCOUNT_ID:endpoint/$ANTARES_ENDPOINT\"},
  {\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"s3:PutObject\",\"s3:ListBucket\"],\"Resource\":[\"arn:aws:s3:::$BUCKET\",\"arn:aws:s3:::$BUCKET/*\"]}]}"
 if ! aws iam get-instance-profile --instance-profile-name "$ROLE" >/dev/null 2>&1; then
-  aws iam create-instance-profile --instance-profile-name "$ROLE" --tags "$TAGS" >/dev/null
+  aws iam create-instance-profile --instance-profile-name "$ROLE" >/dev/null   # tagging not permitted for this IAM user; found by name prefix
   aws iam add-role-to-instance-profile --instance-profile-name "$ROLE" --role-name "$ROLE"
   sleep 12   # IAM propagation
 fi
@@ -80,7 +80,7 @@ User=demo
 WorkingDirectory=/opt/foundry
 Environment=AWS_DEFAULT_REGION=$AWS_DEFAULT_REGION
 Environment=BUCKET=$BUCKET
-Environment=SM_ENDPOINT=$SM_ENDPOINT
+Environment=SM_ENDPOINT=$ANTARES_ENDPOINT
 Environment=RULES_PREFIX=$RULES_PREFIX
 Environment=FOUNDRY_LLM=bedrock
 Environment=FOUNDRY_BEDROCK_MODEL=$BEDROCK_MODEL_ID
@@ -92,7 +92,7 @@ SVC
 curl -fsSL https://github.com/caddyserver/caddy/releases/download/v2.8.4/caddy_2.8.4_linux_amd64.tar.gz | tar -xz -C /usr/local/bin caddy
 useradd --system --home /var/lib/caddy --create-home caddy || true
 install -d /etc/caddy
-cat > /etc/caddy/Caddyfile <<CF
+cat > /etc/caddy/Caddyfile <<'CF'
 $DEMO_DOMAIN {
   basic_auth {
     demo $HASH
