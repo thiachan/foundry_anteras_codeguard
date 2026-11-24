@@ -14,7 +14,7 @@ Everything runs in one AWS account. Nothing needs a Cursor license or a Mac.
 
 | Piece | What | Where |
 |---|---|---|
-| Antares-1B | `fdtn-ai/antares-1b` (Apache-2.0, gated on HF) served by vLLM (AWS LMI container) | SageMaker real-time endpoint `foundry-demo-antares-1b*` |
+| Antares-1B | `fdtn-ai/antares-1b` (Apache-2.0, gated on HF) served by vLLM (AWS LMI container 0.38.0) | SageMaker real-time endpoint `foundry-demo-antares-1b-g62xlarge` (`ml.g6.2xlarge`, see GPU capacity) |
 | Foundry LLM | new `bedrock` backend in `foundry_poc/llm.py` (Converse API) | Bedrock, model `global.anthropic.claude-opus-5-5` |
 | `localize` | unchanged Antares CLI → local SigV4 proxy (`foundry_poc/sagemaker_proxy.py`) → SageMaker | `foundry localize --sagemaker-endpoint NAME` |
 | CodeGuard | `rules/*.yaml`, generated CodeGuard rules, `rule-gaps.jsonl` | `s3://foundry-demo-<account>-ap-south-1/codeguard/` |
@@ -24,7 +24,7 @@ All resources are named `foundry-demo-*` and tagged `project=foundry-demo`.
 
 ## Prerequisites (one-time, console steps)
 
-1. **IAM user** with a scoped policy; export `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION=ap-south-1` as plain environment variables.
+1. **IAM user**; `aws/iam-policy-foundry-demo-deployer.json` is a least-privilege, region-agnostic policy that covers every script here (a policy limited to one region blocks SageMaker/EC2 elsewhere); export `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION=ap-south-1` as plain environment variables.
 2. **Bedrock model access** for Anthropic models in ap-south-1. Verify: `aws bedrock-runtime converse --model-id global.anthropic.claude-opus-5-5 ...`. Your organisation's SCPs may block some models (Fable models were blocked in our account).
 3. **SageMaker quota** `ml.g5.xlarge for endpoint usage` ≥ 1.
 4. **Hugging Face**: accept the terms at <https://huggingface.co/fdtn-ai/antares-1b>, then `export HF_TOKEN=<read token>`.
@@ -47,7 +47,11 @@ aws/05_deploy_demo_host.sh          # EC2 + Elastic IP + Caddy + demo app
 ```bash
 python aws/03_deploy_endpoint.py --instance-type ml.g6.xlarge --suffix=-g6 --smoke
 ```
-Point the app at the winner with `SM_ENDPOINT` (and `FOUNDRY_ANTARES_SAGEMAKER_ENDPOINT` for the CLI).
+Point the app at the winner with `ANTARES_ENDPOINT` in `aws/config.env` (and `FOUNDRY_ANTARES_SAGEMAKER_ENDPOINT` for the CLI), then delete the losers.
+
+In our run (Nov 2026, ap-south-1) `ml.g5.xlarge` and `ml.g6.xlarge` both failed with `InsufficientInstanceCapacity` after ~30 min each; launching `g5.2xlarge`, `g6.2xlarge`, `g6e.xlarge` and `g4dn.xlarge` in parallel got `g6.2xlarge` (L4 GPU, bf16) and `g4dn.xlarge` (T4, fp16) InService in ~10 min. We kept `g6.2xlarge` for bf16 fidelity.
+
+The LMI container serves `{"inputs": ..., "parameters": ...}` on `/invocations`, not OpenAI completions, so `foundry_poc/sagemaker_proxy.py` translates request/response and emits the SSE stream the Antares CLI expects.
 
 ### Domain (Cloudflare)
 
@@ -65,6 +69,8 @@ python -m foundry_poc.cli --config config-pygoat-aws.yaml synthesize --cwe CWE-7
 aws/04_sync_rules.sh out-pygoat-aws/rule-gaps.jsonl
 ```
 
+Verified result (PyGoat, CWE-78, `--limit 40`): Antares returned `dockerized_labs/command_injection_lab/app.py` in ~21 s (narrowed scope: 4 of 308 units); Foundry on Opus 5.5 reported CWE-78 **critical, true-positive** at `app.py:19` (`Popen(..., shell=True)` on the `domain` form field) plus an `eval()` CWE-94 critical, for ~9k tokens. CodeGuard already covers CWE-78 (`rules/py-shell-injection.yaml`), so `synthesize` correctly reports *no rule gaps* for it; the published corpus includes the rules previously synthesized from gaps (e.g. CWE-346, CWE-129) and their `rule-gaps.jsonl` provenance.
+
 Talk track:
 
 1. **Antares (SageMaker) finds WHERE.** A 1B model, hosted by you, returns a ranked file shortlist for CWE-78 in under a minute. Show the endpoint in the SageMaker console: your account, your region.
@@ -77,7 +83,7 @@ Talk track:
 * EC2 `t3.large` + Elastic IP: well under US$0.2/hour.
 * Bedrock: pay per token; the app caps each run (`--limit`, and `budget.max_tokens` in `config-pygoat-aws.yaml`).
 
-**Delete the endpoint when you are not demoing**: `aws/teardown.sh`.
+**Delete the endpoint when you are not demoing** (it bills while InService): `aws/teardown.sh`.
 
 ## Teardown (one command)
 
