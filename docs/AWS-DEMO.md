@@ -98,7 +98,7 @@ Then remove the Cloudflare A record.
 
 * The demo site spends Bedrock tokens: it sits behind basic auth, runs one job at a time, and the instance role is scoped to this endpoint, this bucket and Anthropic models.
 * Rotate the Hugging Face token and the IAM keys after the demo.
-* HTTPS (443) is limited to the viewer IPs in `DEMO_ALLOWED_CIDRS` (`DEMO_ALLOWED_CIDRS=<ip>/32 aws/05_deploy_demo_host.sh`); port 80 stays open only for Let's Encrypt validation and renewal (Caddy just redirects). No SSH (instance boot log: `aws ec2 get-console-output`).
+* HTTPS (443) is limited to the viewer IPs in `DEMO_ALLOWED_CIDRS` (`DEMO_ALLOWED_CIDRS=<ip>/32 aws/05_deploy_demo_host.sh`); port 80 is closed (open it with `DEMO_OPEN_PORT80=1` only for first certificate issuance or the ~60-day renewal). No SSH (instance boot log: `aws ec2 get-console-output`).
 
 ## Limits of this build
 

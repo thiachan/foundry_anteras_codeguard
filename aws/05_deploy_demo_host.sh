@@ -37,7 +37,7 @@ if ! aws iam get-instance-profile --instance-profile-name "$ROLE" >/dev/null 2>&
   sleep 12   # IAM propagation
 fi
 
-echo "== security group (443 restricted to $DEMO_ALLOWED_CIDRS; 80 for ACME; no SSH)"
+echo "== security group (443 restricted to $DEMO_ALLOWED_CIDRS; port 80 ${DEMO_OPEN_PORT80:+open}${DEMO_OPEN_PORT80:-closed}; no SSH)"
 VPC="$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)"
 SG="$(aws ec2 describe-security-groups --filters Name=group-name,Values="$SG_NAME" Name=vpc-id,Values="$VPC" --query 'SecurityGroups[0].GroupId' --output text)"
 if [ "$SG" = "None" ]; then
@@ -45,9 +45,14 @@ if [ "$SG" = "None" ]; then
         --tag-specifications "ResourceType=security-group,Tags=[{Key=$TAG_KEY,Value=$TAG_VALUE},{Key=Name,Value=$SG_NAME}]" --query GroupId --output text)"
 fi
 # 443: only the viewer IP(s) in DEMO_ALLOWED_CIDRS (comma-separated /32s); never 0.0.0.0/0 (security scanners flag it).
-# 80: open, because Let's Encrypt HTTP-01 (issuance + renewal) must reach Caddy. Caddy only redirects to HTTPS there.
+# 80: closed by default. Only the FIRST certificate issuance (and renewals, every ~60 days) needs Let's Encrypt
+#     HTTP-01 to reach Caddy; certificates are restored from S3 on redeploy. Set DEMO_OPEN_PORT80=1 for first issuance/renewal.
 : "${DEMO_ALLOWED_CIDRS:?set DEMO_ALLOWED_CIDRS, e.g. 203.0.113.7/32 (who may open https://$DEMO_DOMAIN)}"
-aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 80 --cidr 0.0.0.0/0 >/dev/null 2>&1 || true
+if [ "${DEMO_OPEN_PORT80:-0}" = "1" ]; then
+  aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 80 --cidr 0.0.0.0/0 >/dev/null 2>&1 || true
+else
+  aws ec2 revoke-security-group-ingress --group-id "$SG" --protocol tcp --port 80 --cidr 0.0.0.0/0 >/dev/null 2>&1 || true
+fi
 for c in ${DEMO_ALLOWED_CIDRS//,/ }; do
   aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 443 --cidr "$c" >/dev/null 2>&1 || true
 done
