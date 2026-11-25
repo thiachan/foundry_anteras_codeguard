@@ -121,7 +121,7 @@ def run_antares_ensemble(
     samples: int,
     endpoint: str = DEFAULT_ENDPOINT,
     model: str | None = None,
-    max_files: int = 5,
+    max_files: int = 8,
 ) -> tuple[dict[str, Any], list[tuple[str, int]]]:
     """Run `antares query` several times in parallel and merge by agreement.
 
@@ -290,7 +290,7 @@ def localize_and_run(
 
     t0 = time.time()
     print(f"\n  running antares query ...")
-    samples = max(1, int(os.environ.get("FOUNDRY_ANTARES_SAMPLES", "3")))
+    samples = max(1, int(os.environ.get("FOUNDRY_ANTARES_SAMPLES", "5")))
     antares_result, votes = run_antares_ensemble(
         base_cfg.target_path, cwe, samples=samples, endpoint=endpoint, model=model
     )
@@ -305,13 +305,22 @@ def localize_and_run(
         print(f"    {i}. {f}")
 
     # --- 3. Expand scope ---
-    scope_globs = expand_scope(files, base_cfg.target_path, strategy=expand)
-    print(f"\n  expanded scope ({expand}):")
+    # Antares is noisy: its shortlist can contain only docs or function-less scripts, which leaves Foundry
+    # nothing to analyse. If the scope is empty, widen it step by step instead of returning nothing.
+    widened = None
+    order = [expand] + [x for x in ("parent", "full") if x != expand and EXPANSION_STRATEGIES.index(x) > EXPANSION_STRATEGIES.index(expand)]
+    for strategy in order:
+        scope_globs = expand_scope(files, base_cfg.target_path, strategy=strategy)
+        units_preview = index_target(base_cfg.target_path, scope_globs, base_cfg.exclude_globs)
+        if units_preview:
+            break
+        print(f"  scope ({strategy}) has no analysable code units")
+    if strategy != expand:
+        widened = strategy
+        print(f"  widening scope to {strategy} because the shortlist had no analysable code")
+    print(f"\n  expanded scope ({strategy}):")
     for g in scope_globs:
         print(f"    {g}")
-
-    # Show unit count for the narrowed scope
-    units_preview = index_target(base_cfg.target_path, scope_globs, base_cfg.exclude_globs)
     print(f"  units in narrowed scope: {len(units_preview)} "
           f"(full scope: {len(index_target(base_cfg.target_path, base_cfg.include_globs, base_cfg.exclude_globs))})")
 

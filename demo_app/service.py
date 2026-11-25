@@ -360,6 +360,7 @@ def _result_doc(job: dict, run_dir: Path, log_text: str) -> dict:
     votes = {p: [int(v), int(n)] for v, n, p in re.findall(r"^\s+vote (\d+)/(\d+) (\S+)$", log_text, re.M)}
     files = [p for _, p in re.findall(r"^\s+(\d+)\. (\S+)\s*$", log_text, re.M)]
     scope = re.search(r"units in narrowed scope: (\d+) \(full scope: (\d+)\)", log_text)
+    widened = re.search(r"widening scope to (\w+)", log_text)
     ant = re.search(r"antares returned (\d+) file\(s\) in ([\d.]+)s", log_text)
     runs = sorted(run_dir.glob("foundry-run_*[0-9a-f].json"), key=os.path.getmtime)
     findings, tokens = [], None
@@ -374,7 +375,8 @@ def _result_doc(job: dict, run_dir: Path, log_text: str) -> dict:
             "started": job["started"], "finished": time.time(),
             "antares": {"files": [{"path": p, "votes": votes.get(p, [0, 0])[0], "of": votes.get(p, [0, 0])[1]} for p in files],
                         "seconds": float(ant.group(2)) if ant else None,
-                        "units": [int(scope.group(1)), int(scope.group(2))] if scope else None},
+                        "units": [int(scope.group(1)), int(scope.group(2))] if scope else None,
+                        "widened": widened.group(1) if widened else None},
             "findings": findings, "tokens": tokens}
 
 
