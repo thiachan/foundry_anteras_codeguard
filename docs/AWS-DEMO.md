@@ -104,3 +104,17 @@ Then remove the Cloudflare A record.
 
 * `prevention` and `baseline` still use the Cursor SDK directly (`FOUNDRY_LLM=bedrock` covers `run`, `localize`, `synthesize`).
 * The endpoint is a single instance with no autoscaling.
+
+## Managed-service portal (multi-tenant)
+
+The web app is an MSSP portal. Accounts are created by `python scripts/seed_demo_tenants.py` (salted hashes
+in S3; plaintext passwords in `.antares/demo-users.txt`, gitignored):
+
+* `mssp` (operator): sees every tenant, the Portfolio tab and a customer switcher.
+* `acme`, `globex`, `initech` (customers): see only their own repositories, scans, rule pack and proofs.
+  Tenant scope always comes from the signed session cookie, never from request parameters.
+
+Add repositories by public Git URL (github.com, gitlab.com, bitbucket.org; shallow clone, no submodules) or by
+ZIP upload (60 MB; unsafe paths and symlinks are rejected). Antares ranks files in any language; Foundry verification
+is Python-only. `python scripts/seed_demo_tenants.py --scans` pre-loads one public repo and scan per tenant.
+The CodeGuard proof tab runs `foundry_poc/proof.py`; see `docs/MSSP-OFFERING.md` for the evidence and positioning.

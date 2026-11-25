@@ -1,0 +1,117 @@
+{
+  "run_id": "run_1ad84d8ce0b4",
+  "meta": {
+    "target": "judge",
+    "pinned_ref": "generated",
+    "model": "global.anthropic.claude-opus-5-5",
+    "backend": "bedrock",
+    "units_analyzed": 69,
+    "candidates": 3,
+    "total_tokens": 31380,
+    "max_tokens": 1500000,
+    "stop_reason": "coverage-complete (all 69 units); trailing true-positive yield=0.00"
+  },
+  "budget": {
+    "calls": 4,
+    "input_tokens": 28509,
+    "output_tokens": 2871,
+    "total_tokens": 31380,
+    "max_tokens": 1500000,
+    "exhausted": false
+  },
+  "raw_candidate_count": 3,
+  "reported_findings": [
+    {
+      "file": "fd871dec7c/app.py",
+      "line": 16,
+      "class": "CWE-346",
+      "severity": "low",
+      "verdict": "needs-review",
+      "fingerprint": "fp_36eef6ba8fcc1a59",
+      "symbol": "get_client_ip",
+      "title": "Rightmost XFF hop used as client IP without trusted-proxy check",
+      "evidence": [
+        {
+          "file": "fd871dec7c/app.py",
+          "line": 16,
+          "quote": "xff = request.headers.get('X-Forwarded-For', '')",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "fd871dec7c/app.py",
+          "line": 18,
+          "quote": "return xff.split(',')[-1].strip()",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "fd871dec7c/app.py",
+          "line": 19,
+          "quote": "return request.remote_addr or 'unknown'",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "85a69e5a39/app.py",
+      "line": 30,
+      "class": "CWE-346",
+      "severity": "low",
+      "verdict": "needs-review",
+      "fingerprint": "fp_54fc017ff434c8e2",
+      "symbol": "_client_ip",
+      "title": "Rightmost X-Forwarded-For trusted without peer check",
+      "evidence": [
+        {
+          "file": "85a69e5a39/app.py",
+          "line": 30,
+          "quote": "xff = request.headers.get('X-Forwarded-For', '')",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "85a69e5a39/app.py",
+          "line": 32,
+          "quote": "ip = _parse_ip(xff.split(',')[-1])",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "85a69e5a39/app.py",
+          "line": 35,
+          "quote": "return request.remote_addr or 'unknown'",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "85a69e5a39/app.py",
+      "line": 65,
+      "class": "CWE-346",
+      "severity": "low",
+      "verdict": "needs-review",
+      "fingerprint": "fp_97d1a18ce8340b46",
+      "symbol": "search",
+      "title": "Rate-limit key derived from _client_ip()",
+      "evidence": [
+        {
+          "file": "85a69e5a39/app.py",
+          "line": 65,
+          "quote": "limited, retry_after = _is_rate_limited(_client_ip())",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "85a69e5a39/app.py",
+          "line": 68,
+          "quote": "response.status_code = 429",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    }
+  ]
+}

@@ -32,3 +32,4 @@ vendor/codeguard/
 .antares/
 .scratch/
 out-pygoat-aws/
+data/

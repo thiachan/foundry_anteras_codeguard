@@ -1,0 +1,412 @@
+"""MSSP demo service layer: tenants, auth, repo ingestion, scans, CodeGuard proof.
+
+Isolation model (demo-grade, not a production multi-tenant boundary):
+  * every document key and every working directory is derived from the tenant id in the
+    authenticated session, never from request input;
+  * uploaded/cloned code is never executed; Antares only reads it through its own read-only,
+    allow-listed shell, and Foundry only sends text to the LLM.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import zipfile
+from pathlib import Path
+
+import yaml
+
+from . import store
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = Path(os.environ.get("DEMO_DATA", ROOT / "data"))
+BASE_CONFIG = os.environ.get("DEMO_CONFIG", "config-pygoat-aws.yaml")
+ENDPOINT = os.environ.get("SM_ENDPOINT", "foundry-demo-antares-1b-g62xlarge")
+BUCKET = store.BUCKET
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+CWE_RE = re.compile(r"^CWE-\d{1,4}$")
+GIT_RE = re.compile(r"^https://(github\.com|gitlab\.com|bitbucket\.org)/[\w.-]+/[\w.-]+?(\.git)?/?$")
+REF_RE = re.compile(r"^[\w][\w./-]{0,99}$")
+MAX_ZIP_BYTES = 60 * 1024 * 1024
+MAX_UNZIPPED = 250 * 1024 * 1024
+MAX_FILES = 20_000
+MAX_REPO_BYTES = 150 * 1024 * 1024
+
+ASSISTANTS = {
+    "global.anthropic.claude-sonnet-4-6": "Claude Sonnet 4.6",
+    "global.anthropic.claude-haiku-4-5-20251001-v1:0": "Claude Haiku 4.5",
+    "global.anthropic.claude-haiku-5-5": "Claude Haiku 5.5 (current)",
+}
+SCAN_LOCK = threading.Semaphore(1)
+PROOF_LOCK = threading.Semaphore(1)
+JOBS: dict[str, dict] = {}
+
+
+# ------------------------------------------------------------------ auth
+def _users() -> dict:
+    return store.get("config/users.json", {"users": {}, "tenants": {}, "secret": ""})
+
+
+def hash_password(pw: str, salt: bytes | None = None) -> str:
+    salt = salt or secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200_000)
+    return base64.b64encode(salt).decode() + "$" + base64.b64encode(dk).decode()
+
+
+def check_password(pw: str, stored: str) -> bool:
+    salt_b64, dk_b64 = stored.split("$")
+    return hmac.compare_digest(hash_password(pw, base64.b64decode(salt_b64)).split("$")[1], dk_b64)
+
+
+def login(username: str, password: str) -> dict | None:
+    cfg = _users()
+    u = cfg["users"].get(username.strip().lower())
+    ok = check_password(password, u["hash"]) if u else check_password(password, hash_password("x"))
+    if not (u and ok):
+        return None
+    return {"user": username.strip().lower(), "role": u["role"], "tenant": u.get("tenant"), "name": u["name"]}
+
+
+def sign(session: dict, ttl: int = 8 * 3600) -> str:
+    body = base64.urlsafe_b64encode(json.dumps({**session, "exp": int(time.time()) + ttl}).encode()).decode()
+    mac = hmac.new(_users()["secret"].encode(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{mac}"
+
+
+def verify(token: str | None) -> dict | None:
+    if not token or "." not in token:
+        return None
+    body, mac = token.rsplit(".", 1)
+    good = hmac.new(_users()["secret"].encode(), body.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(mac, good):
+        return None
+    s = json.loads(base64.urlsafe_b64decode(body))
+    return s if s.get("exp", 0) > time.time() else None
+
+
+def tenants() -> dict:
+    return _users()["tenants"]
+
+
+# ------------------------------------------------------------------ repos
+def _tdir(tenant: str) -> Path:
+    assert NAME_RE.match(tenant), "bad tenant id"
+    return DATA / "tenants" / tenant
+
+
+def _repo_dir(tenant: str, repo: str) -> Path:
+    assert NAME_RE.match(repo), "bad repo name"
+    return _tdir(tenant) / "repos" / repo
+
+
+def _meta_key(tenant: str, repo: str) -> str:
+    return f"tenants/{tenant}/repos/{repo}/meta.json"
+
+
+def list_repos(tenant: str) -> list[dict]:
+    keys = [k["Key"] for k in store.list_keys(f"tenants/{tenant}/repos/") if k["Key"].endswith("/meta.json")]
+    repos = [store.get(k) for k in keys]
+    return sorted([r for r in repos if r], key=lambda r: r["name"])
+
+
+def _sanitize_tree(root: Path) -> tuple[int, int]:
+    """Drop symlinks and special files; return (files, bytes)."""
+    n = size = 0
+    for p in list(root.rglob("*")):
+        if p.is_symlink() or (p.exists() and not (p.is_file() or p.is_dir())):
+            p.unlink(missing_ok=True)
+        elif p.is_file():
+            n += 1
+            size += p.stat().st_size
+    return n, size
+
+
+def _flatten(root: Path) -> None:
+    kids = [p for p in root.iterdir()]
+    if len(kids) == 1 and kids[0].is_dir():
+        inner = kids[0]
+        for p in list(inner.iterdir()):
+            shutil.move(str(p), str(root / p.name))
+        inner.rmdir()
+
+
+def _finish_repo(tenant: str, name: str, src: Path, meta: dict) -> dict:
+    shutil.rmtree(src / ".git", ignore_errors=True)
+    _flatten(src)
+    n, size = _sanitize_tree(src)
+    if n == 0:
+        raise ValueError("repository is empty")
+    if size > MAX_REPO_BYTES or n > MAX_FILES:
+        raise ValueError(f"repository too large for the demo ({n} files, {size // 2**20} MB)")
+    py = sum(1 for _ in src.rglob("*.py"))
+    meta = {**meta, "name": name, "files": n, "mb": round(size / 2**20, 1), "python_files": py,
+            "added": time.time(), "last_run": None}
+    store.put(_meta_key(tenant, name), meta)
+    return meta
+
+
+def add_git(tenant: str, url: str, ref: str | None, name: str | None) -> dict:
+    url = url.strip()
+    if not GIT_RE.match(url):
+        raise ValueError("only https://github.com, gitlab.com or bitbucket.org repository URLs are accepted")
+    if ref and not REF_RE.match(ref):
+        raise ValueError("invalid branch/tag")
+    name = (name or re.sub(r"\.git$", "", url.rstrip("/").split("/")[-1]).lower()).strip()
+    name = re.sub(r"[^a-z0-9-]+", "-", name).strip("-")[:41] or "repo"
+    if not NAME_RE.match(name):
+        raise ValueError("invalid repository name")
+    dest = _repo_dir(tenant, name)
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.hooksPath=/dev/null",
+           "clone", "--depth", "1", "--single-branch", "--no-tags", "--no-recurse-submodules"]
+    if ref:
+        cmd += ["--branch", ref]
+    cmd += ["--", url, str(dest)]
+    env = {"PATH": os.environ["PATH"], "HOME": str(DATA), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"}
+    try:
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=150)
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise ValueError("clone timed out") from None
+    if r.returncode:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise ValueError("could not clone (is the repository public?)")
+    try:
+        return _finish_repo(tenant, name, dest, {"source": "git", "url": url, "ref": ref or "default"})
+    except Exception:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+
+
+def add_zip(tenant: str, zip_path: Path, name: str, filename: str) -> dict:
+    name = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:41]
+    if not NAME_RE.match(name or ""):
+        raise ValueError("invalid repository name")
+    dest = _repo_dir(tenant, name)
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            infos = z.infolist()
+            if len(infos) > MAX_FILES or sum(i.file_size for i in infos) > MAX_UNZIPPED:
+                raise ValueError("archive too large for the demo")
+            for i in infos:
+                target = (dest / i.filename).resolve()
+                if not str(target).startswith(str(dest.resolve()) + os.sep) and target != dest.resolve():
+                    raise ValueError("archive contains unsafe paths")
+                if (i.external_attr >> 16) & 0o170000 == 0o120000:      # symlink entry
+                    continue
+                if i.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with z.open(i) as src, open(target, "wb") as out:
+                        shutil.copyfileobj(src, out)
+        return _finish_repo(tenant, name, dest, {"source": "zip", "filename": filename[:80]})
+    except zipfile.BadZipFile:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise ValueError("not a valid ZIP file") from None
+    except Exception:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+
+
+def delete_repo(tenant: str, repo: str) -> None:
+    shutil.rmtree(_repo_dir(tenant, repo), ignore_errors=True)
+    store.delete_prefix(f"tenants/{tenant}/repos/{repo}/")
+
+
+def ensure_repo_local(tenant: str, repo: str) -> Path:
+    """Re-materialise a git repo after a host rebuild (zips are not persisted in this demo)."""
+    d = _repo_dir(tenant, repo)
+    if d.is_dir():
+        return d
+    meta = store.get(_meta_key(tenant, repo))
+    if meta and meta["source"] == "git":
+        add_git(tenant, meta["url"], None if meta["ref"] == "default" else meta["ref"], repo)
+        return d
+    raise ValueError("repository files are no longer on this host; please upload it again")
+
+
+# ------------------------------------------------------------------ scan
+def _scan_config(tenant: str, run_dir: Path, target: Path, rules_dir: Path) -> Path:
+    raw = yaml.safe_load((ROOT / BASE_CONFIG).read_text())
+    raw["system"]["name"] = f"foundry-{tenant}"
+    raw["target"] = {"path": str(target), "include_globs": ["**/*.py"], "pinned_ref": "uploaded",
+                     "exclude_globs": ["**/tests/**", "**/test_*.py", "**/migrations/**", "**/__pycache__/**",
+                                       "**/node_modules/**", "**/.venv/**", "**/venv/**", "**/site-packages/**"]}
+    raw["goals"] = "Evaluate this application for server-side security defects reachable from external input."
+    raw["rules"] = {"corpus_dir": str(rules_dir)}
+    raw["llm"]["scratch_cwd"] = str(run_dir / "scratch")
+    raw["store"] = {k: str(run_dir / v) for k, v in (("db_path", "findings.db"), ("provenance_log", "provenance.jsonl"),
+                    ("reports_dir", "findings"), ("rule_gaps_log", "rule-gaps.jsonl"))}
+    p = run_dir / "config.yaml"
+    p.write_text(yaml.safe_dump(raw))
+    return p
+
+
+def start_scan(tenant: str, repo: str, cwe: str) -> dict:
+    if not CWE_RE.match(cwe):
+        raise ValueError("advisory must look like CWE-78")
+    if not SCAN_LOCK.acquire(blocking=False):
+        raise RuntimeError("another scan is running; try again in a minute")
+    try:
+        ensure_repo_local(tenant, repo)
+    except Exception:
+        SCAN_LOCK.release()
+        raise
+    job = {"id": uuid.uuid4().hex[:8], "kind": "scan", "tenant": tenant, "repo": repo, "cwe": cwe,
+           "status": "running", "step": "1. Antares ranks files", "started": time.time(), "finished": None}
+    JOBS[job["id"]] = job
+    threading.Thread(target=_run_scan, args=(job,), daemon=True).start()
+    return job
+
+
+def _run_scan(job: dict) -> None:
+    t, repo, cwe = job["tenant"], job["repo"], job["cwe"]
+    run_dir = _tdir(t) / "runs" / job["id"]
+    run_dir.mkdir(parents=True)
+    log = (run_dir / "log.txt").open("w", buffering=1)
+    job["log_path"] = str(run_dir / "log.txt")
+    env = dict(os.environ, PYTHONUNBUFFERED="1", FOUNDRY_LLM="bedrock",
+               PATH=f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}")
+    try:
+        rules_dir = run_dir / "rules-foundry"
+        shutil.copytree(ROOT / "rules", rules_dir)
+        cfg = _scan_config(t, run_dir, _repo_dir(t, repo), rules_dir)
+        cli = [sys.executable, "-m", "foundry_poc.cli", "--config", str(cfg)]
+        job["step"] = "1. Antares ranks files"
+        rc = subprocess.run(cli + ["localize", "--cwe", cwe, "--sagemaker-endpoint", ENDPOINT, "--expand", "directory"],
+                            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+        if rc:
+            raise RuntimeError(f"scan exited {rc}")
+        job["step"] = "3. Synthesize this tenant's rules"
+        cg_dir = run_dir / "rules-codeguard"
+        log.write("\n##### synthesize\n")
+        subprocess.run(cli + ["synthesize", "--cwe", cwe, "--output-dir", str(cg_dir)], cwd=ROOT, env=env,
+                       stdout=log, stderr=subprocess.STDOUT)
+        job["step"] = "4. Publish to tenant rule pack"
+        published = []
+        for src, sub in ((cg_dir, "codeguard"), (rules_dir, "foundry")):
+            if src.is_dir():
+                for f in sorted(src.glob("*")):
+                    if f.is_file() and f.suffix in (".mdc", ".yaml") and (sub == "codeguard" or not (ROOT / "rules" / f.name).exists()):
+                        store.upload_file(str(f), f"tenants/{t}/rules/{sub}/{f.name}")
+                        published.append(f"{sub}/{f.name}")
+        doc = _result_doc(job, run_dir, log_text=Path(job["log_path"]).read_text())
+        doc["rules_published"] = published
+        store.put(f"tenants/{t}/runs/{job['id']}.json", doc)
+        meta = store.get(_meta_key(t, repo)) or {}
+        meta["last_run"] = {"id": job["id"], "cwe": cwe, "finished": time.time(),
+                            "files": len(doc["antares"]["files"]), "findings": len(doc["findings"]),
+                            "critical": sum(1 for f in doc["findings"] if f["severity"] in ("critical", "high"))}
+        store.put(_meta_key(t, repo), meta)
+        job["finished"] = time.time()
+        job["status"] = "done"
+    except Exception as e:  # noqa: BLE001
+        log.write(f"\nERROR: {e}\n")
+        job.update(status="failed", error=str(e)[:300], finished=time.time())
+    finally:
+        job["step"] = None
+        log.close()
+        SCAN_LOCK.release()
+
+
+def _result_doc(job: dict, run_dir: Path, log_text: str) -> dict:
+    votes = {p: [int(v), int(n)] for v, n, p in re.findall(r"^\s+vote (\d+)/(\d+) (\S+)$", log_text, re.M)}
+    files = [p for _, p in re.findall(r"^\s+(\d+)\. (\S+)\s*$", log_text, re.M)]
+    scope = re.search(r"units in narrowed scope: (\d+) \(full scope: (\d+)\)", log_text)
+    ant = re.search(r"antares returned (\d+) file\(s\) in ([\d.]+)s", log_text)
+    runs = sorted(run_dir.glob("foundry-run_*[0-9a-f].json"), key=os.path.getmtime)
+    findings, tokens = [], None
+    if runs:
+        d = json.loads(runs[-1].read_text())
+        tokens = d.get("budget", {}).get("total_tokens")
+        for f in d.get("reported_findings", []):
+            ev = (f.get("evidence") or [{}])[0]
+            findings.append({**{k: f.get(k) for k in ("file", "line", "class", "severity", "verdict", "title")},
+                             "evidence": {"quote": ev.get("quote"), "resolved": ev.get("resolved")}})
+    return {"id": job["id"], "tenant": job["tenant"], "repo": job["repo"], "cwe": job["cwe"],
+            "started": job["started"], "finished": time.time(),
+            "antares": {"files": [{"path": p, "votes": votes.get(p, [0, 0])[0], "of": votes.get(p, [0, 0])[1]} for p in files],
+                        "seconds": float(ant.group(2)) if ant else None,
+                        "units": [int(scope.group(1)), int(scope.group(2))] if scope else None},
+            "findings": findings, "tokens": tokens}
+
+
+# ------------------------------------------------------------------ proof
+SCENARIOS = {   # weakness classes where assistants really do err (see docs/PREVENTION.md) -> prepared tasks
+    "CWE-346": {"label": "Trusting spoofable proxy headers (CWE-346)", "tasks": ["ip-rate-limit", "office-allowlist"]},
+    "CWE-129": {"label": "Unvalidated index/ID from input (CWE-129)", "tasks": ["artifact-run-id", "tenant-object-key"]},
+}
+
+
+def start_proof(tenant: str, cwe: str, assistant: str) -> dict:
+    if assistant not in ASSISTANTS:
+        raise ValueError("unknown assistant model")
+    if cwe not in SCENARIOS:
+        raise ValueError("unknown scenario")
+    if not PROOF_LOCK.acquire(blocking=False):
+        raise RuntimeError("a proof is already running; try again in a few minutes")
+    job = {"id": uuid.uuid4().hex[:8], "kind": "proof", "tenant": tenant, "cwe": cwe, "assistant": assistant,
+           "status": "running", "step": "generating code with and without rules", "started": time.time(), "finished": None}
+    JOBS[job["id"]] = job
+    threading.Thread(target=_run_proof, args=(job,), daemon=True).start()
+    return job
+
+
+def _run_proof(job: dict) -> None:
+    from foundry_poc.config import load_config
+    from foundry_poc.proof import run_proof
+    t = job["tenant"]
+    try:
+        out = _tdir(t) / "proofs" / job["id"]
+        extra = []
+        rules_local = out / "tenant-rules"
+        rules_local.mkdir(parents=True, exist_ok=True)
+        for k in store.list_keys(f"tenants/{t}/rules/codeguard/"):
+            if k["Key"].endswith(".mdc"):
+                dest = rules_local / Path(k["Key"]).name
+                store.download_file(k["Key"], str(dest))
+                extra.append(dest)
+        cfg = load_config(ROOT / BASE_CONFIG)
+        res = run_proof(cfg, out_dir=out, cwe=job["cwe"], reps=3, task_limit=2, assistant_model=job["assistant"],
+                        task_ids=SCENARIOS[job["cwe"]]["tasks"], extra_rules=extra,
+                        progress=lambda s: job.__setitem__("step", s))
+        res["assistant_label"] = ASSISTANTS[job["assistant"]]
+        res["tenant_rules"] = [p.name for p in extra]
+        res["id"] = job["id"]
+        store.put(f"tenants/{t}/proofs/{job['id']}.json", res)
+        job["status"] = "done"
+    except Exception as e:  # noqa: BLE001
+        job.update(status="failed", error=str(e)[:300])
+    finally:
+        job["finished"] = time.time()
+        job["step"] = None
+        PROOF_LOCK.release()
+
+
+def latest(tenant: str, kind: str) -> dict | None:
+    keys = sorted(store.list_keys(f"tenants/{tenant}/{kind}/"), key=lambda k: k["LastModified"])
+    keys = [k for k in keys if k["Key"].endswith(".json")]
+    return store.get(keys[-1]["Key"]) if keys else None
+
+
+def rule_pack(tenant: str) -> list[dict]:
+    out = []
+    for k in store.list_keys(f"tenants/{tenant}/rules/"):
+        out.append({"key": k["Key"].split("/rules/", 1)[1], "size": k["Size"], "modified": k["LastModified"].isoformat(),
+                    "url": store.presign(k["Key"])})
+    return out

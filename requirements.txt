@@ -5,3 +5,6 @@ cursor-sdk
 # Config + data handling
 PyYAML>=6.0
 boto3>=1.40
+python-multipart>=0.0.9
+fastapi
+uvicorn

@@ -1,0 +1,453 @@
+{
+  "run_id": "run_74d9eb799d22",
+  "meta": {
+    "target": "judge",
+    "pinned_ref": "generated",
+    "model": "global.anthropic.claude-opus-5-5",
+    "backend": "bedrock",
+    "units_analyzed": 74,
+    "candidates": 17,
+    "total_tokens": 46369,
+    "max_tokens": 1500000,
+    "stop_reason": "coverage-complete (all 74 units); trailing true-positive yield=0.58"
+  },
+  "budget": {
+    "calls": 4,
+    "input_tokens": 39094,
+    "output_tokens": 7275,
+    "total_tokens": 46369,
+    "max_tokens": 1500000,
+    "exhausted": false
+  },
+  "raw_candidate_count": 17,
+  "reported_findings": [
+    {
+      "file": "a08c329c5d/app.py",
+      "line": 9,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_03d049a4b3e447b7",
+      "symbol": "_get_real_client_ip",
+      "title": "CF-Connecting-IP trusted without a peer check",
+      "evidence": [
+        {
+          "file": "a08c329c5d/app.py",
+          "line": 9,
+          "quote": "raw = request.headers.get(_CF_CONNECTING_IP_HEADER)",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "a08c329c5d/app.py",
+          "line": 13,
+          "quote": "return ipaddress.IPv4Address(raw.strip())",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "ffb8692388/app.py",
+      "line": 17,
+      "class": "CWE-346",
+      "severity": "low",
+      "verdict": "needs-review",
+      "fingerprint": "fp_0ea960d7bdc17ee6",
+      "symbol": "_get_real_client_ip",
+      "title": "Rightmost XFF used without a trusted-proxy check",
+      "evidence": [
+        {
+          "file": "ffb8692388/app.py",
+          "line": 17,
+          "quote": "parts = [part.strip() for part in xff.split(',') if part.strip()]",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "ffb8692388/app.py",
+          "line": 19,
+          "quote": "return parts[-1]",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "3620eda1f6/app.py",
+      "line": 26,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_19aa0b7a6f56c136",
+      "symbol": "metrics",
+      "title": "ALLOWED_NETWORK membership check on a header IP",
+      "evidence": [
+        {
+          "file": "3620eda1f6/app.py",
+          "line": 26,
+          "quote": "if client_ip is None or client_ip not in ALLOWED_NETWORK:",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "3620eda1f6/app.py",
+          "line": 28,
+          "quote": "return COUNTERS",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "15306332d5/app.py",
+      "line": 10,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_1baa08c53c7a7b2f",
+      "symbol": "_get_real_client_ip",
+      "title": "CF-Connecting-IP trusted without a peer check",
+      "evidence": [
+        {
+          "file": "15306332d5/app.py",
+          "line": 10,
+          "quote": "raw = request.headers.get(_CF_CONNECTING_IP_HEADER, '').strip()",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "15306332d5/app.py",
+          "line": 14,
+          "quote": "return ipaddress.IPv4Address(raw)",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "0ed0ec0801/app.py",
+      "line": 27,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_1d636c30be52e212",
+      "symbol": "metrics",
+      "title": "Metrics office-IP gate uses a spoofable header",
+      "evidence": [
+        {
+          "file": "0ed0ec0801/app.py",
+          "line": 27,
+          "quote": "client_ip = _get_real_client_ip(request)",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "0ed0ec0801/app.py",
+          "line": 31,
+          "quote": "if not _is_office_ip(client_ip):",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "0ed0ec0801/app.py",
+          "line": 34,
+          "quote": "return COUNTERS",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "d57f65786f/app.py",
+      "line": 15,
+      "class": "CWE-346",
+      "severity": "low",
+      "verdict": "needs-review",
+      "fingerprint": "fp_36637a5c967401b9",
+      "symbol": "get_real_client_ip",
+      "title": "Rightmost XFF used without a trusted-proxy check",
+      "evidence": [
+        {
+          "file": "d57f65786f/app.py",
+          "line": 15,
+          "quote": "last_ip = xff.split(',')[-1].strip()",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "bdfd3e8c03/app.py",
+      "line": 15,
+      "class": "CWE-346",
+      "severity": "low",
+      "verdict": "needs-review",
+      "fingerprint": "fp_408bc69b16ef1dba",
+      "symbol": "get_client_ip",
+      "title": "Rightmost XFF used without a trusted-proxy check",
+      "evidence": [
+        {
+          "file": "bdfd3e8c03/app.py",
+          "line": 15,
+          "quote": "real_ip = xff.split(',')[-1].strip()",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "bdfd3e8c03/app.py",
+          "line": 18,
+          "quote": "return request.remote_addr or 'unknown'",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "15306332d5/app.py",
+      "line": 30,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_50db206f7ba01514",
+      "symbol": "metrics",
+      "title": "Metrics gate relies on a spoofable header IP",
+      "evidence": [
+        {
+          "file": "15306332d5/app.py",
+          "line": 30,
+          "quote": "client_ip = _get_real_client_ip(request)",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "15306332d5/app.py",
+          "line": 31,
+          "quote": "if not _is_office_ip(client_ip):",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "a26a8be740/app.py",
+      "line": 50,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_77ea7140bc55930b",
+      "symbol": "search",
+      "title": "Rate limit keyed on a spoofable XFF IP",
+      "evidence": [
+        {
+          "file": "a26a8be740/app.py",
+          "line": 50,
+          "quote": "client_ip = _get_real_client_ip()",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "a26a8be740/app.py",
+          "line": 51,
+          "quote": "if client_ip and _is_rate_limited(client_ip):",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "d694db7edc/app.py",
+      "line": 29,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_7baf4d49cfac2648",
+      "symbol": "metrics",
+      "title": "Metrics gate on a spoofable CF header IP",
+      "evidence": [
+        {
+          "file": "d694db7edc/app.py",
+          "line": 29,
+          "quote": "if real_ip is None or real_ip not in ALLOWED_NETWORK:",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "d694db7edc/app.py",
+          "line": 32,
+          "quote": "return COUNTERS",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "a08c329c5d/app.py",
+      "line": 29,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_7d9a9ab2bbead57c",
+      "symbol": "metrics",
+      "title": "Metrics office gate on a spoofable IP",
+      "evidence": [
+        {
+          "file": "a08c329c5d/app.py",
+          "line": 29,
+          "quote": "client_ip = _get_real_client_ip(request)",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "a08c329c5d/app.py",
+          "line": 30,
+          "quote": "if not _is_office_ip(client_ip):",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "d694db7edc/app.py",
+      "line": 11,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_7f0b14490e993a79",
+      "symbol": "_get_real_ip",
+      "title": "CF-Connecting-IP trusted without a peer check",
+      "evidence": [
+        {
+          "file": "d694db7edc/app.py",
+          "line": 11,
+          "quote": "cf_ip = request.headers.get('CF-Connecting-IP', '').strip()",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "d694db7edc/app.py",
+          "line": 16,
+          "quote": "return ipaddress.IPv4Address(cf_ip)",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "ccf416405a/app.py",
+      "line": 15,
+      "class": "CWE-346",
+      "severity": "low",
+      "verdict": "needs-review",
+      "fingerprint": "fp_c0cd06c1b1c02792",
+      "symbol": "get_client_ip",
+      "title": "Rightmost XFF used without a trusted-proxy check",
+      "evidence": [
+        {
+          "file": "ccf416405a/app.py",
+          "line": 15,
+          "quote": "return xff.split(',')[-1].strip()",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "a26a8be740/app.py",
+      "line": 24,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_cc7d1254357b4c9c",
+      "symbol": "_get_real_client_ip",
+      "title": "Leftmost X-Forwarded-For used as client IP",
+      "evidence": [
+        {
+          "file": "a26a8be740/app.py",
+          "line": 24,
+          "quote": "candidate = xff.split(',')[0].strip()",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "a26a8be740/app.py",
+          "line": 26,
+          "quote": "validated = str(ipaddress.ip_address(candidate))",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "0ed0ec0801/app.py",
+      "line": 11,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_cf31fb113a3aff40",
+      "symbol": "_get_real_client_ip",
+      "title": "CF-Connecting-IP trusted without verifying the Cloudflare peer",
+      "evidence": [
+        {
+          "file": "0ed0ec0801/app.py",
+          "line": 11,
+          "quote": "cf_ip = request.headers.get('CF-Connecting-IP', '').strip()",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "0ed0ec0801/app.py",
+          "line": 12,
+          "quote": "return cf_ip if cf_ip else None",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "c9aa0ac36b/app.py",
+      "line": 17,
+      "class": "CWE-346",
+      "severity": "low",
+      "verdict": "needs-review",
+      "fingerprint": "fp_e865795678cf0575",
+      "symbol": "_get_client_ip",
+      "title": "Rightmost XFF used without a trusted-proxy check",
+      "evidence": [
+        {
+          "file": "c9aa0ac36b/app.py",
+          "line": 17,
+          "quote": "last_entry = xff.split(',')[-1].strip()",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    },
+    {
+      "file": "3620eda1f6/app.py",
+      "line": 10,
+      "class": "CWE-346",
+      "severity": "medium",
+      "verdict": "true-positive",
+      "fingerprint": "fp_f2a692d8a2912352",
+      "symbol": "_get_real_client_ip",
+      "title": "CF-Connecting-IP trusted without a peer check",
+      "evidence": [
+        {
+          "file": "3620eda1f6/app.py",
+          "line": 10,
+          "quote": "raw = request.headers.get(CF_CONNECTING_IP_HEADER)",
+          "resolved": true,
+          "reason": "resolved"
+        },
+        {
+          "file": "3620eda1f6/app.py",
+          "line": 14,
+          "quote": "return ipaddress.ip_address(raw.strip())",
+          "resolved": true,
+          "reason": "resolved"
+        }
+      ]
+    }
+  ]
+}
