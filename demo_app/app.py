@@ -44,7 +44,7 @@ sm = boto3.client("sagemaker")
 
 class RunReq(BaseModel):
     cwe: str = "CWE-78"
-    limit: int | None = 40   # cap Foundry units to bound cost; None = whole narrowed scope
+    limit: int | None = None   # optional unit cap; cost is bounded by budget.max_tokens in the config
 
 
 def _run(job: dict, req: RunReq) -> None:
@@ -78,10 +78,11 @@ def _run(job: dict, req: RunReq) -> None:
         if gaps.exists():
             s3.upload_file(str(gaps), BUCKET, f"{RULES_PREFIX}/rule-gaps/pygoat-aws/rule-gaps.jsonl"); n += 1
         log.write(f"\nuploaded {n} objects to s3://{BUCKET}/{RULES_PREFIX}/\n")
+        job["finished"] = time.time()          # before status: pollers stop at "done" and need results ready
         job["status"] = "done" if rc == 0 else "done-with-warnings"
     except Exception as e:  # noqa: BLE001
         log.write(f"\nERROR: {e}\n")
-        job["status"] = "failed"; job["error"] = str(e)
+        job["finished"] = time.time(); job["status"] = "failed"; job["error"] = str(e)
     finally:
         job["step"] = None; job["finished"] = time.time(); log.close()
 
@@ -90,15 +91,23 @@ def _results(job: dict) -> dict:
     text = (JOBS_DIR / f"{job['id']}.log").read_text() if (JOBS_DIR / f"{job['id']}.log").exists() else ""
     shortlist = re.findall(r"^\s+(\d+)\. (\S+\.py)\s*$", text, re.M)
     scope = re.search(r"units in narrowed scope: (\d+) \(full scope: (\d+)\)", text)
+    votes = {path: [v, n] for (v, n, path) in re.findall(r"^\s+vote (\d+)/(\d+) (\S+)$", text, re.M)}
+    ant = re.search(r"antares returned (\d+) file\(s\) in ([\d.]+)s", text)
     runs = sorted(glob.glob(str(OUT / "foundry-run_*[0-9a-f].json")), key=os.path.getmtime)
     findings, budget = [], {}
     if runs and job.get("finished") and os.path.getmtime(runs[-1]) >= job["started"]:
         d = json.loads(Path(runs[-1]).read_text())
         budget = d.get("budget", {})
-        findings = [{k: f.get(k) for k in ("file", "line", "class", "severity", "verdict", "title")}
-                    for f in d.get("reported_findings", [])]
+        findings = []
+        for f in d.get("reported_findings", []):
+            row = {k: f.get(k) for k in ("file", "line", "class", "severity", "verdict", "title", "symbol")}
+            ev = (f.get("evidence") or [{}])[0]
+            row["evidence"] = {"quote": ev.get("quote"), "line": ev.get("line"), "resolved": ev.get("resolved")}
+            findings.append(row)
     return {"antares_shortlist": [f for _, f in shortlist], "units": scope.groups() if scope else None,
-            "findings": findings, "tokens": budget.get("total_tokens")}
+            "findings": findings, "tokens": budget.get("total_tokens"),
+            "antares_seconds": float(ant.group(2)) if ant else None,
+            "antares_votes": votes}
 
 
 @app.post("/api/run")
@@ -142,7 +151,8 @@ def status():
     return {"region": os.environ.get("AWS_DEFAULT_REGION"), "antares_endpoint": ENDPOINT, "antares_status": ep,
             "bedrock_model": os.environ.get("FOUNDRY_BEDROCK_MODEL", "global.anthropic.claude-opus-5-5"),
             "bucket": BUCKET, "s3_objects": objs,
-            "running": next((j["id"] for j in JOBS.values() if j["status"] == "running"), None)}
+            "running": next((j["id"] for j in JOBS.values() if j["status"] == "running"), None),
+            "last": max(JOBS.values(), key=lambda j: j["started"])["id"] if JOBS else None}
 
 
 @app.get("/", response_class=HTMLResponse)

@@ -92,8 +92,15 @@ def run_antares_cli(
     if model:
         cmd.extend(["--model", model])
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
-
+    # Antares samples (temperature > 0): occasionally the agent ends without submitting a
+    # shortlist and the CLI exits non-zero. Retry a few times before giving up.
+    attempts = max(1, int(os.environ.get("FOUNDRY_ANTARES_RETRIES", "3")))
+    for attempt in range(1, attempts + 1):
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode == 0:
+            break
+        print(f"  antares attempt {attempt}/{attempts} failed (exit {result.returncode}): "
+              f"{result.stderr.strip().splitlines()[0] if result.stderr.strip() else ''}")
     if result.returncode != 0:
         raise RuntimeError(
             f"antares query failed (exit {result.returncode}):\n{result.stderr.strip()}"
@@ -105,6 +112,50 @@ def run_antares_cli(
         raise RuntimeError(
             f"antares query returned invalid JSON: {e}\nstdout: {result.stdout[:500]}"
         ) from e
+
+
+def run_antares_ensemble(
+    repo: Path,
+    cwe: str,
+    *,
+    samples: int,
+    endpoint: str = DEFAULT_ENDPOINT,
+    model: str | None = None,
+    max_files: int = 5,
+) -> tuple[dict[str, Any], list[tuple[str, int]]]:
+    """Run `antares query` several times in parallel and merge by agreement.
+
+    Antares samples its answer (temperature > 0), so a single run can miss the right file.
+    Files are ranked by how many samples returned them, then by their best rank. Returns a
+    result shaped like one CLI result plus [(file, votes)] for display.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(_: int):
+        try:
+            return run_antares_cli(repo, cwe, endpoint=endpoint, model=model)
+        except RuntimeError as e:
+            print(f"  antares sample failed: {str(e).splitlines()[0]}")
+            return None
+
+    with ThreadPoolExecutor(max_workers=samples) as pool:
+        results = [r for r in pool.map(one, range(samples)) if r is not None]
+    if not results:
+        raise RuntimeError(f"all {samples} antares samples failed")
+
+    votes: dict[str, int] = {}
+    best: dict[str, int] = {}
+    for r in results:
+        for f in r.get("findings", []):
+            path = f.get("file_path", "")
+            if not path:
+                continue
+            votes[path] = votes.get(path, 0) + 1
+            best[path] = min(best.get(path, 999), f.get("submission_rank", 999))
+    ranked = sorted(votes, key=lambda p: (-votes[p], best[p]))[:max_files]
+    merged = {"findings": [{"file_path": p, "submission_rank": i + 1} for i, p in enumerate(ranked)],
+              "samples": len(results)}
+    return merged, [(p, votes[p]) for p in ranked]
 
 
 def extract_files(antares_result: dict[str, Any]) -> list[str]:
@@ -239,10 +290,14 @@ def localize_and_run(
 
     t0 = time.time()
     print(f"\n  running antares query ...")
-    antares_result = run_antares_cli(
-        base_cfg.target_path, cwe, endpoint=endpoint, model=model
+    samples = max(1, int(os.environ.get("FOUNDRY_ANTARES_SAMPLES", "3")))
+    antares_result, votes = run_antares_ensemble(
+        base_cfg.target_path, cwe, samples=samples, endpoint=endpoint, model=model
     )
     antares_duration = time.time() - t0
+    n_ok = antares_result["samples"]
+    for path, v in votes:
+        print(f"  vote {v}/{n_ok} {path}")
 
     files = extract_files(antares_result)
     print(f"  antares returned {len(files)} file(s) in {antares_duration:.1f}s:")

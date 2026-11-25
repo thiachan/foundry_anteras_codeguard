@@ -1,0 +1,37 @@
+id: codeguard-py-cwe-78
+description: |
+  Detects container image builds (Docker SDK or docker CLI) whose build context path, Dockerfile, build args, or target are derived from user- or staff-editable data without visible canonical containment and symlink checks. Because Dockerfile RUN instructions execute arbitrary commands via the host's Docker daemon, an attacker-influenced build location gives host-level command execution (CWE-78). Containment must be enforced at the point of use, not only in upstream validators.
+
+  Provenance: auto-synthesized by `foundry synthesize` from rule-gap data.
+  Source CWE: CWE-78. See out/rule-gaps.jsonl for original detection context.
+languages: [python]
+severity: high
+weakness_class: CWE-78
+applies_to:
+  - Python calls to docker.from_env().images.build / docker.APIClient.build
+  - subprocess/os.system/os.popen invocations of 'docker build', 'docker buildx build', 'podman build', or 'buildah bud'
+  - Django/Flask/FastAPI views, Celery tasks, and helpers that lazily build lab, challenge, CI, or sandbox images
+  - Model fields or settings such as build_location, build_path, context_dir, dockerfile_path, build_args used to drive builds
+  - Serializers, forms, and admin endpoints that allow editing build definitions
+trigger_when:
+  - The build path/context argument derives from a model field, request data, or function parameter and no Path.resolve(strict=True) plus root containment check is visible in the same function or its direct callee
+  - Containment relies on os.path.join, normpath, or str.startswith instead of resolved-path comparison
+  - The dockerfile, buildargs, target, network_mode, or extra flags are populated from user-controlled data
+  - The docker command is constructed as a shell string or invoked with shell=True
+  - Symlinks within the build context are not rejected before building
+  - An endpoint accessible to non-superuser roles (e.g., staff) can write the build location or Dockerfile content without a separate approval step
+example_positive: |
+  def _ensure_image_built(lab):
+      client = docker.from_env()
+      path = os.path.join(settings.LAB_BUILD_ROOT, lab.build_location)  # staff-editable
+      client.images.build(path=path, tag=f"labs/{lab.slug}", buildargs=lab.build_args or {})
+example_negative: |
+  def _ensure_image_built(lab, user):
+      definition = lab.build  # FK to approved BuildDefinition
+      if not definition.is_active:
+          raise PermissionDenied()
+      context = resolve_build_path(definition.slug)  # slug regex + resolve(strict=True) + parent == ROOT + no symlinks
+      verify_dockerfile_digest(context, definition.dockerfile_sha256)
+      docker.from_env().images.build(path=str(context), dockerfile="Dockerfile",
+          tag=f"labs/{definition.slug}:{definition.dockerfile_sha256[:12]}",
+          buildargs={}, pull=False, network_mode="none", rm=True, forcerm=True)
