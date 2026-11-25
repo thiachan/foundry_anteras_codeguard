@@ -91,7 +91,7 @@ body.explain .say{display:block}
 .find{display:flex;flex-direction:column;gap:3px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:all .2s ease;background:#fff;text-align:left;width:100%}
 .find:hover{background:var(--alt);box-shadow:0 4px 14px rgba(0,0,0,.08)}.find .t{font-size:.78rem;font-weight:600;line-height:1.35}.find .m{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:.66rem;color:var(--meta)}
 .list{display:flex;flex-direction:column;gap:7px}
-pre.q{position:relative;background:var(--dark);color:var(--dtext);border-radius:10px;padding:9px 11px;font:.7rem/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;overflow:auto}
+pre.q .ln{display:block}pre.q .ln.add{background:rgba(106,191,75,.28);box-shadow:inset 3px 0 #6abf4b}pre.q .ln.del{background:rgba(220,38,38,.22);box-shadow:inset 3px 0 #dc2626}.dlegend{display:flex;gap:14px;font-size:.72rem;color:var(--body)}.dlegend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}pre.q{position:relative;background:var(--dark);color:var(--dtext);border-radius:10px;padding:9px 11px;font:.7rem/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;overflow:auto}
 .rule{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;font:600 .72rem ui-monospace,Menlo,monospace;border:1px solid var(--line);text-decoration:none;color:var(--ink);transition:all .2s ease}
 .rule:hover{background:var(--alt)}.rule span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* proof */
@@ -356,16 +356,22 @@ function drawProof(){const el=$('pout');if(!el)return;const P=PROOF;
   const arms=[['none','No rules','The assistant on its own'],['codeguard','Generic CodeGuard rules','Project CodeGuard v1.5 core rules'],['learned','Foundry-learned rules','Core rules + rules synthesized from findings']];
   const vulnSample=(P.trials.find(t=>t.arm==='none'&&t.vulnerable)||P.trials.find(t=>t.vulnerable));
   const safeSample=(P.trials.find(t=>t.arm==='learned'&&t.vulnerable===false&&t.task===vulnSample?.task)||P.trials.find(t=>t.arm==='learned'&&t.vulnerable===false));
-  const hl=(code,q)=>{let c=esc(code);if(q){const e=esc(q.trim().split('\n')[0]);if(e&&c.includes(e))c=c.replace(e,'<mark>'+e+'</mark>')}return c};
+  const norm=l=>l.trim(),trivial=l=>{const t=l.trim();return t.length<4||/^(\)|\]|\}|else:|try:|pass|return|import \w+|from \S+ import .*)$/.test(t)};
+  const hl=(code,other,cls,q)=>{const have=new Set(other.split('\n').map(norm));const qs=q?q.trim().split('\n')[0].trim():'';
+    return code.replace(/\s+$/,'').split('\n').map(l=>{let h=esc(l);const diff=!trivial(l)&&!have.has(norm(l));
+      if(qs&&l.includes(qs)){const e=esc(qs);h=h.replace(e,'<mark>'+e+'</mark>')}
+      return `<span class="ln${diff?' '+cls:''}">${h||' '}</span>`}).join('')};
   el.innerHTML=`<div class="proofgrid" style="flex:none">${arms.map(([k,t,s])=>{const a=P.summary[k]||{n:0,vulnerable:0},bad=a.vulnerable>0;
     return `<div class="card arm"><div class="cstage" style="color:var(--body)">${esc(t)}</div><div class="lbl">${esc(s)}</div><div class="stat"><div class="big ${bad?'bad':'good'}">${a.vulnerable}/${a.n}</div><div class="lbl">wrote the vulnerability</div></div><div class="bar"><i style="width:${a.n?a.vulnerable/a.n*100:0}%;background:${bad?'#dc2626':'#6abf4b'}"></i></div></div>`}).join('')}</div>
    <div class="lbl">Assistant: <b style="color:var(--ink)">${esc(P.assistant_label||P.assistant_model)}</b> <span title="Bedrock model id used">(${esc((P.model_used||P.assistant_model||'').replace('global.anthropic.',''))})</span> · ${esc((P.tasks||[]).map(t=>t.id).join(', '))} · ${P.reps} runs per task and arm${P.tenant_rules?.length?` · customer rules applied: ${esc(P.tenant_rules.join(', '))}`:''}</div>
    ${P.source?`<div class="lbl">Built from finding: <b style="color:var(--ink)">${esc(P.source.finding.title)}</b> · ${esc(P.source.finding.class)} · ${esc(P.source.finding.file)}:${esc(P.source.finding.line)} (${esc(P.source.repo||'')})<br>Test request: <i>${esc((P.tasks[0]||{}).prompt||'')}</i></div>`:''}
-   <div class="codes"><div class="codebox"><h3><span class="pill bad">wrote the weakness</span>${vulnSample?esc(vulnSample.arm+' · '+vulnSample.task):'none found'}</h3><pre class="q">${vulnSample?hl(vulnSample.code,vulnSample.finding?.quote):'This assistant did not write the weakness in any arm; try an older assistant to see the gap.'}</pre></div>
-   <div class="codebox"><h3><span class="pill ok">with Foundry-learned rules</span>${safeSample?esc(safeSample.arm+' · '+safeSample.task):'—'}</h3><pre class="q">${safeSample?esc(safeSample.code):'—'}</pre></div></div>`;
+   <div class="dlegend"><span><i style="background:#dc2626"></i>only in the unprotected answer (the weakness)</span><span><i style="background:#6abf4b"></i>only in the rules-guided answer (what the rules changed)</span><span class="lbl">Two separate runs of the same request, so unrelated lines can also differ.</span></div>
+   <div class="codes"><div class="codebox"><h3><span class="pill bad">wrote the weakness</span>${vulnSample?esc(vulnSample.arm+' · '+vulnSample.task):'none found'}</h3><pre class="q">${vulnSample?hl(vulnSample.code,safeSample?safeSample.code:'','del',vulnSample.finding?.quote):'This assistant did not write the weakness in any arm; try an older assistant to see the gap.'}</pre></div>
+   <div class="codebox"><h3><span class="pill ok">with Foundry-learned rules</span>${safeSample?esc(safeSample.arm+' · '+safeSample.task):'—'}</h3><pre class="q">${safeSample?hl(safeSample.code,vulnSample?vulnSample.code:'','add'):'—'}</pre></div></div>`;
   const pres=el.querySelectorAll('.codes pre.q');let lock=false;
   if(pres.length===2)pres.forEach((a,i)=>a.addEventListener('scroll',()=>{if(lock)return;lock=true;pres[1-i].scrollTop=a.scrollTop;requestAnimationFrame(()=>lock=false)}));
-  const mk=el.querySelector('mark');if(mk){const pre=mk.closest('pre');pre.scrollTop=Math.max(0,mk.offsetTop-70)}}
+  const ad=pres[1]&&pres[1].querySelector('.ln.add');
+  const mk=el.querySelector('mark');if(mk){const pre=mk.closest('pre');pre.scrollTop=Math.max(0,mk.offsetTop-70)}else if(ad&&pres[1])pres[1].scrollTop=Math.max(0,ad.offsetTop-70)}
 
 /* ---------- portfolio ---------- */
 async function renderPort(){
