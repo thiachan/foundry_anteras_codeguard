@@ -387,15 +387,31 @@ SCENARIOS = {   # weakness classes where assistants really do err (see docs/PREV
 }
 
 
-def start_proof(tenant: str, cwe: str, assistant: str) -> dict:
+def _load_finding(tenant: str, run_id: str, idx: int) -> tuple[dict, dict]:
+    if not re.fullmatch(r"[0-9a-f]{8}", run_id or ""):
+        raise ValueError("bad run id")
+    run = store.get(f"tenants/{tenant}/runs/{run_id}.json")      # tenant-scoped key: no cross-tenant read
+    if not run or not (0 <= idx < len(run.get("findings", []))):
+        raise ValueError("finding not found")
+    return run, run["findings"][idx]
+
+
+def start_proof(tenant: str, cwe: str, assistant: str, run_id: str | None = None, finding_idx: int | None = None) -> dict:
     if assistant not in ASSISTANTS:
         raise ValueError("unknown assistant model")
-    if cwe not in SCENARIOS:
+    source = None
+    if run_id is not None:
+        run, f = _load_finding(tenant, run_id, int(finding_idx or 0))
+        cwe = f["class"]
+        source = {"run_id": run_id, "repo": run.get("repo"), "finding_idx": int(finding_idx or 0),
+                  "finding": {k: f.get(k) for k in ("file", "line", "class", "severity", "verdict", "title", "evidence")}}
+    elif cwe not in SCENARIOS:
         raise ValueError("unknown scenario")
     if not PROOF_LOCK.acquire(blocking=False):
         raise RuntimeError("a proof is already running; try again in a few minutes")
     job = {"id": uuid.uuid4().hex[:8], "kind": "proof", "tenant": tenant, "cwe": cwe, "assistant": assistant,
-           "status": "running", "step": "generating code with and without rules", "started": time.time(), "finished": None}
+           "status": "running", "step": "generating code with and without rules", "started": time.time(), "finished": None,
+           "source": source}
     JOBS[job["id"]] = job
     threading.Thread(target=_run_proof, args=(job,), daemon=True).start()
     return job
@@ -416,9 +432,16 @@ def _run_proof(job: dict) -> None:
                 store.download_file(k["Key"], str(dest))
                 extra.append(dest)
         cfg = load_config(ROOT / BASE_CONFIG)
-        res = run_proof(cfg, out_dir=out, cwe=job["cwe"], reps=3, task_limit=2, assistant_model=job["assistant"],
-                        task_ids=SCENARIOS[job["cwe"]]["tasks"], extra_rules=extra,
-                        progress=lambda s: job.__setitem__("step", s))
+        custom = None
+        if job.get("source"):
+            from foundry_poc.proof import derive_task
+            job["step"] = "turning your finding into a test task"
+            custom = [derive_task(cfg, job["source"]["finding"])]
+        res = run_proof(cfg, out_dir=out, cwe=job["cwe"], reps=3 if not custom else 4, task_limit=2,
+                        assistant_model=job["assistant"],
+                        task_ids=None if custom else SCENARIOS[job["cwe"]]["tasks"], extra_rules=extra,
+                        custom_tasks=custom, progress=lambda s: job.__setitem__("step", s))
+        res["source"] = job.get("source")
         res["assistant_label"] = ASSISTANTS[job["assistant"]]
         res["tenant_rules"] = [p.name for p in extra]
         res["id"] = job["id"]

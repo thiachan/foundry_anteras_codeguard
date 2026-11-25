@@ -338,19 +338,21 @@ async function startScan(){
 
 /* ---------- proof ---------- */
 function renderProof(){
-  const sc=Object.entries(ME.scenarios).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('');
+  const gen=Object.entries(ME.scenarios).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('');
+  const fnd=(SCAN?.findings||[]).map((f,i)=>[f,i]).filter(([f])=>f.verdict==='true-positive');
+  const sc=(fnd.length?`<optgroup label="From this customer's confirmed findings">${fnd.map(([f,i])=>`<option value="f:${i}">${esc(f.title)} (${esc(f.class)}) · ${esc(f.file)}</option>`).join('')}</optgroup><optgroup label="Prepared scenarios">${gen}</optgroup>`:gen);
   const as=Object.entries(ME.assistants).map(([k,v])=>`<option value="${esc(k)}">${esc(v)}</option>`).join('');
   $('pane').innerHTML=`<div class="bar2"><label class="field">Weakness<select class="in" id="pcwe">${sc}</select></label>
    <label class="field">Developer's AI assistant<select class="in" id="pas">${as}</select></label>
    <button class="btn go" id="pgo">${ico('beaker')}Run proof</button><span class="lbl" id="pnote"></span></div>
-   <div class="say" style="margin:0"><b>Say this</b>The same ordinary feature request goes to an AI coding assistant <em>three ways</em>: no rules, the generic CodeGuard rules, and the rules <em>Foundry learned from real findings</em> (a shared library plus this customer's own). Foundry then judges every result <em>blind</em>. If the rule pack works, the right-hand column goes to zero. <em>Small sample: it demonstrates the mechanism, it is not a statistical claim.</em></div>
+   <div class="say" style="margin:0"><b>Say this</b>Pick one of <em>this customer's confirmed findings</em>. Foundry turns it into a fresh, ordinary feature request in the same weakness class, then sends it to an AI coding assistant <em>three ways</em>: no rules, generic CodeGuard rules, and the rules <em>learned from real findings</em> (including this customer's pack). Every result is judged <em>blind</em>. If the rules work, the right-hand column drops to zero. <em>The test code is newly generated, not the scanned repo. Small sample: it shows the mechanism, not a statistical claim.</em></div>
    <div id="pout" style="flex:1;min-height:0;display:flex;flex-direction:column;gap:12px"></div>`;
-  $('pgo').onclick=async()=>{try{const j=await api('/api/proof',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({cwe:$('pcwe').value,assistant:$('pas').value})});watch(j.id,'proof')}catch(e){setStatus('Not started',e.message,false)}};
+  $('pgo').onclick=async()=>{try{const j=await api('/api/proof',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...($('pcwe').value.startsWith('f:')?{run_id:SCAN.id,finding_idx:+$('pcwe').value.slice(2)}:{cwe:$('pcwe').value}),assistant:$('pas').value})});watch(j.id,'proof')}catch(e){setStatus('Not started',e.message,false)}};
   drawProof();
 }
 function drawProof(){const el=$('pout');if(!el)return;const P=PROOF;
   if(!P){el.innerHTML=`<div class="card"><div class="cbody"><div class="empty">${ico('beaker')}No proof yet for this customer.<br>Press <b>Run proof</b> (about 3 minutes).</div></div></div>`;return}
-  $('pcwe').value=P.cwe;if(P.assistant_model)$('pas').value=P.assistant_model;
+  if(!P.source)$('pcwe').value=P.cwe;if(P.assistant_model)$('pas').value=P.assistant_model;
   const arms=[['none','No rules','The assistant on its own'],['codeguard','Generic CodeGuard rules','Project CodeGuard v1.5 core rules'],['learned','Foundry-learned rules','Core rules + rules synthesized from findings']];
   const vulnSample=(P.trials.find(t=>t.arm==='none'&&t.vulnerable)||P.trials.find(t=>t.vulnerable));
   const safeSample=(P.trials.find(t=>t.arm==='learned'&&t.vulnerable===false&&t.task===vulnSample?.task)||P.trials.find(t=>t.arm==='learned'&&t.vulnerable===false));
@@ -358,6 +360,7 @@ function drawProof(){const el=$('pout');if(!el)return;const P=PROOF;
   el.innerHTML=`<div class="proofgrid" style="flex:none">${arms.map(([k,t,s])=>{const a=P.summary[k]||{n:0,vulnerable:0},bad=a.vulnerable>0;
     return `<div class="card arm"><div class="cstage" style="color:var(--body)">${esc(t)}</div><div class="lbl">${esc(s)}</div><div class="stat"><div class="big ${bad?'bad':'good'}">${a.vulnerable}/${a.n}</div><div class="lbl">wrote the vulnerability</div></div><div class="bar"><i style="width:${a.n?a.vulnerable/a.n*100:0}%;background:${bad?'#dc2626':'#6abf4b'}"></i></div></div>`}).join('')}</div>
    <div class="lbl">Assistant: <b style="color:var(--ink)">${esc(P.assistant_label||P.assistant_model)}</b> <span title="Bedrock model id used">(${esc((P.model_used||P.assistant_model||'').replace('global.anthropic.',''))})</span> · ${esc((P.tasks||[]).map(t=>t.id).join(', '))} · ${P.reps} runs per task and arm${P.tenant_rules?.length?` · customer rules applied: ${esc(P.tenant_rules.join(', '))}`:''}</div>
+   ${P.source?`<div class="lbl">Built from finding: <b style="color:var(--ink)">${esc(P.source.finding.title)}</b> · ${esc(P.source.finding.class)} · ${esc(P.source.finding.file)}:${esc(P.source.finding.line)} (${esc(P.source.repo||'')})<br>Test request: <i>${esc((P.tasks[0]||{}).prompt||'')}</i></div>`:''}
    <div class="codes"><div class="codebox"><h3><span class="pill bad">wrote the weakness</span>${vulnSample?esc(vulnSample.arm+' · '+vulnSample.task):'none found'}</h3><pre class="q">${vulnSample?hl(vulnSample.code,vulnSample.finding?.quote):'This assistant did not write the weakness in any arm; try an older assistant to see the gap.'}</pre></div>
    <div class="codebox"><h3><span class="pill ok">with Foundry-learned rules</span>${safeSample?esc(safeSample.arm+' · '+safeSample.task):'—'}</h3><pre class="q">${safeSample?esc(safeSample.code):'—'}</pre></div></div>`;
   const mk=el.querySelector('mark');if(mk){const pre=mk.closest('pre');pre.scrollTop=Math.max(0,mk.offsetTop-70)}}
