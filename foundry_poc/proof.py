@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import Config
-from .llm import make_backend
+from .llm import BedrockBackend
 from .prevention import (CODEGUARD_VERSION, JUDGE_GOALS, _blind, load_tasks)
 
 ARMS = ("none", "codeguard", "learned")
@@ -70,7 +70,7 @@ def run_proof(cfg: Config, *, out_dir: Path, cwe: str | None = None, reps: int =
     root = cfg.root
     out_dir.mkdir(parents=True, exist_ok=True)
     tasks = pick_tasks(root, cwe, task_limit, task_ids)
-    assistant = make_backend(assistant_model, cfg.scratch_cwd, "bedrock")
+    assistant = BedrockBackend(assistant_model, cfg.scratch_cwd, honor_env=False)   # must be exactly the model asked for
     jobs = [(t, arm, rep) for t in tasks for arm in ARMS for rep in range(reps)]
     progress(f"generating {len(jobs)} implementations ({len(tasks)} tasks x {len(ARMS)} arms x {reps})")
 
@@ -138,7 +138,7 @@ def run_proof(cfg: Config, *, out_dir: Path, cwe: str | None = None, reps: int =
     for arm in ARMS:
         sub = [r for r in rows if r["arm"] == arm and "vulnerable" in r]
         summary[arm] = {"n": len(sub), "vulnerable": sum(r["vulnerable"] for r in sub)}
-    result = {"cwe": cwe, "assistant_model": assistant_model, "reps": reps,
+    result = {"cwe": cwe, "assistant_model": assistant_model, "model_used": assistant.model, "reps": reps,
               "tasks": [{"id": t.id, "cwe": t.cwe, "prompt": t.prompt} for t in tasks],
               "summary": summary, "trials": rows, "finished": time.time()}
     (out_dir / "proof.json").write_text(json.dumps(result, indent=2))

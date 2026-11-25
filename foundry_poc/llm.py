@@ -111,8 +111,10 @@ class BedrockBackend(LLMBackend):
     Reasoning blocks some models emit are dropped; only text blocks are returned.
     """
 
-    def __init__(self, model: str, scratch_cwd: Path):
-        env_model = os.environ.get("FOUNDRY_BEDROCK_MODEL")
+    def __init__(self, model: str, scratch_cwd: Path, honor_env: bool = True):
+        # FOUNDRY_BEDROCK_MODEL pins the model used by Foundry itself. Callers that need a specific
+        # model regardless (e.g. the "developer's AI assistant" in the CodeGuard proof) pass honor_env=False.
+        env_model = os.environ.get("FOUNDRY_BEDROCK_MODEL") if honor_env else None
         if env_model:
             model = env_model
         elif "anthropic." not in model:  # e.g. a Cursor slug left in the config
