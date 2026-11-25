@@ -99,6 +99,35 @@ def tenants() -> dict:
     return _users()["tenants"]
 
 
+SAMPLES = {
+    "payments-api": {"label": "Payments API (bundled, 4 files)", "kind": "bundled", "cwe": "CWE-78",
+                     "desc": "Tiny Flask app with command injection, SQL injection, unsafe deserialization, a hardcoded secret and path traversal. Instant, no network. Try CWE-78, 89, 502, 798 or 22."},
+    "pygoat": {"label": "PyGoat (OWASP, 463 files)", "kind": "git", "url": "https://github.com/adeyosemanputra/pygoat", "cwe": "CWE-78",
+               "desc": "Intentionally vulnerable Django app; a realistic repo to rank. Try CWE-78."},
+    "bottle": {"label": "bottle (web framework, 1 big file)", "kind": "git", "url": "https://github.com/bottlepy/bottle", "cwe": "CWE-113",
+               "desc": "Real library; shows Antares on a single large file. Try CWE-113."},
+    "pyyaml": {"label": "PyYAML (library, 50 py files)", "kind": "git", "url": "https://github.com/yaml/pyyaml", "cwe": "CWE-502",
+               "desc": "Real library with deserialization sinks. Try CWE-502."},
+}
+
+
+def add_sample(tenant: str, sample_id: str) -> dict:
+    sm = SAMPLES.get(sample_id)
+    if not sm:
+        raise ValueError("unknown sample")
+    if sm["kind"] == "git":
+        meta = add_git(tenant, sm["url"], None, sample_id)
+    else:
+        dest = _repo_dir(tenant, sample_id)
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(ROOT / "samples" / sample_id, dest)
+        meta = _finish_repo(tenant, sample_id, dest, {"source": "sample"})
+    meta["suggested_cwe"] = sm["cwe"]
+    store.put(_meta_key(tenant, sample_id), meta)
+    return meta
+
+
 # ------------------------------------------------------------------ repos
 def _tdir(tenant: str) -> Path:
     assert NAME_RE.match(tenant), "bad tenant id"
@@ -234,6 +263,9 @@ def ensure_repo_local(tenant: str, repo: str) -> Path:
     if d.is_dir():
         return d
     meta = store.get(_meta_key(tenant, repo))
+    if meta and meta["source"] == "sample":
+        add_sample(tenant, repo)
+        return d
     if meta and meta["source"] == "git":
         add_git(tenant, meta["url"], None if meta["ref"] == "default" else meta["ref"], repo)
         return d

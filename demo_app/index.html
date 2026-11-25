@@ -168,7 +168,7 @@ footer.bot{display:flex;align-items:center;gap:14px;padding:8px 24px;background:
   <aside>
    <div class="ahead"><h2 id="atitle">Repositories</h2><button class="btn go sm" id="addbtn"><svg class="i"><use href="#plus"/></svg>Add</button></div>
    <div class="repos" id="repos"></div>
-   <div class="afoot">Add a public Git URL or a ZIP. Antares ranks the files; Foundry verifies Python code today. Limits: 60 MB ZIP, 150 MB repo.</div>
+   <div class="afoot">Pick a sample, a public Git URL or a ZIP. Antares ranks the files; Foundry verifies Python code today. Limits: 60 MB ZIP, 150 MB repo.</div>
   </aside>
 
   <section class="work">
@@ -194,13 +194,14 @@ footer.bot{display:flex;align-items:center;gap:14px;padding:8px 24px;background:
 
 <div class="modalbg hidden" id="addm"><div class="modal">
  <h3>Add a repository</h3>
- <div class="seg"><button class="on" data-s="git">Public Git URL</button><button data-s="zip">Upload ZIP</button></div>
- <div class="row" id="gitrow"><label>Repository URL (GitHub, GitLab or Bitbucket, public)</label><input class="in" id="gurl" type="url" placeholder="https://github.com/owner/repo">
+ <div class="seg"><button class="on" data-s="sample">Samples</button><button data-s="git">Public Git URL</button><button data-s="zip">Upload ZIP</button></div>
+ <div class="list" id="samplerow"></div>
+ <div class="row hidden" id="gitrow"><label>Repository URL (GitHub, GitLab or Bitbucket, public)</label><input class="in" id="gurl" type="url" placeholder="https://github.com/owner/repo">
   <label style="margin-top:6px">Branch or tag (optional)</label><input class="in" id="gref" type="text" placeholder="default branch"></div>
  <div class="row hidden" id="ziprow"><label>ZIP of the repository (max 60 MB)</label><input class="in" id="zfile" type="file" accept=".zip">
   <label style="margin-top:6px">Name</label><input class="in" id="zname" type="text" placeholder="e.g. payments-api"></div>
  <div class="err" id="aerr"></div>
- <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn sec" id="acancel">Cancel</button><button class="btn go" id="aok">Add repository</button></div>
+ <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn sec" id="acancel">Cancel</button><button class="btn go hidden" id="aok">Add repository</button></div>
 </div></div>
 
 <div class="drawer" id="drawer"><div class="dh">Live log<button class="xbtn" id="xlog" aria-label="Close"><svg class="i"><use href="#x"/></svg></button></div><pre id="log">Nothing yet.</pre></div>
@@ -259,7 +260,7 @@ async function selectRepo(name,skipRender){
 function drawRepos(){
   $('repos').innerHTML=repos.length?repos.map(r=>{const lr=r.last_run;
     return `<button class="repo ${r.name===repo?'sel':''}" data-n="${esc(r.name)}"><div class="n"><span>${esc(r.name)}</span>${lr?`<span class="pill ${lr.critical?'bad':lr.findings?'warn':'ok'}">${lr.critical?lr.critical+' critical/high':lr.findings?lr.findings+' findings':'clean'}</span>`:'<span class="pill mute">not scanned</span>'}</div>
-    <div class="m"><span class="pill info">${r.source==='git'?'git':'zip'}</span>${r.files} files · ${r.mb} MB · ${r.python_files} py${lr?` · ${esc(lr.cwe)}`:''}</div></button>`}).join(''):'<div class="empty">No repositories yet.<br>Press <b>Add</b> to point at a public Git repo or upload a ZIP.</div>';
+    <div class="m"><span class="pill info">${r.source}</span>${r.files} files · ${r.mb} MB · ${r.python_files} py${lr?` · ${esc(lr.cwe)}`:''}</div></button>`}).join(''):'<div class="empty">No repositories yet.<br>Press <b>Add</b> and pick a ready-made sample, a public Git URL or a ZIP.</div>';
   document.querySelectorAll('.repo').forEach(b=>b.onclick=()=>selectRepo(b.dataset.n));
 }
 
@@ -276,7 +277,7 @@ function render(){
 /* ---------- scan ---------- */
 function renderScan(){
   const dl=Object.entries(CWES).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('');
-  $('pane').innerHTML=`<div class="bar2"><label class="field">Advisory (CWE)<input class="in" id="cwe" list="cwes" value="${esc(SCAN?.cwe||'CWE-78')}" style="width:120px"></label><datalist id="cwes">${dl}</datalist>
+  $('pane').innerHTML=`<div class="bar2"><label class="field">Advisory (CWE)<input class="in" id="cwe" list="cwes" value="${esc(SCAN?.cwe||repos.find(r=>r.name===repo)?.suggested_cwe||'CWE-78')}" style="width:120px"></label><datalist id="cwes">${dl}</datalist>
    <span class="lbl" id="cwename"></span>
    <button class="btn go" id="scanbtn" ${repo?'':'disabled'}>${ico('play')}Scan ${esc(repo||'')}</button>
    <div class="stepper" id="stepper"><span class="step" data-k="1">1 Rank</span><span class="step" data-k="2">2 Verify</span><span class="step" data-k="3">3 Rules</span><span class="step" data-k="4">4 Publish</span></div></div>
@@ -394,7 +395,7 @@ async function poll(){
       const ph=(j.step||'').startsWith('1')?(SCAN&&false?2:1):(j.step||'').startsWith('3')?3:(j.step||'').startsWith('4')?4:5;
       document.querySelectorAll('.step').forEach(s=>{const n=+s.dataset.k;s.className='step '+((running?n<ph:j.status==='done')?'done':(running&&n===ph?'on':''))});
       ['c1','c2','c3'].forEach(c=>$(c)?.classList.remove('active'));if(running)$(ph===1?'c1':ph>=3?'c3':'c2')?.classList.add('active');
-      if(j.status==='done'&&j.result){SCAN=j.result;sel=null;RULES=await api('/api/rules');repos=await api('/api/repos');drawRepos();if(tab==='scan'){draw1();draw2();draw3()}}
+      if(j.status==='done'&&j.result){SCAN=j.result;sel=null;if(tab==='scan'){draw1();draw2()}RULES=await api('/api/rules');repos=await api('/api/repos');drawRepos();if(tab==='scan')draw3()}
       if(running&&tab==='scan'){$('r1').innerHTML='<div class="empty">'+ico('search')+'Antares is ranking files (3 parallel runs)…</div>'}
     }else if(j.kind==='proof'){
       if($('pnote'))$('pnote').textContent=running?(j.step||''):'';
@@ -405,10 +406,20 @@ async function poll(){
 }
 
 /* ---------- add repo ---------- */
-let mode='git';
-$('addbtn').onclick=()=>{$('aerr').textContent='';$('addm').classList.remove('hidden')};
+let mode='sample',SAMPLES=[];
+$('addbtn').onclick=()=>openAdd('sample');
 $('acancel').onclick=()=>$('addm').classList.add('hidden');
-document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{mode=b.dataset.s;document.querySelectorAll('.seg button').forEach(x=>x.classList.toggle('on',x===b));$('gitrow').classList.toggle('hidden',mode!=='git');$('ziprow').classList.toggle('hidden',mode!=='zip')});
+function setMode(m){mode=m;document.querySelectorAll('.seg button').forEach(x=>x.classList.toggle('on',x.dataset.s===m));$('samplerow').classList.toggle('hidden',m!=='sample');$('gitrow').classList.toggle('hidden',m!=='git');$('ziprow').classList.toggle('hidden',m!=='zip');$('aok').classList.toggle('hidden',m==='sample')}
+document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>setMode(b.dataset.s));
+async function openAdd(m){$('aerr').textContent='';$('addm').classList.remove('hidden');setMode(m||'sample');
+  if(!SAMPLES.length){try{SAMPLES=await api('/api/samples')}catch(e){}}
+  const have=new Set(repos.map(r=>r.name));
+  $('samplerow').innerHTML=SAMPLES.map(x=>`<div class="tier" style="gap:4px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><h3 style="font-size:.88rem">${esc(x.label)}</h3><button class="btn go sm" data-id="${esc(x.id)}">${have.has(x.id)?'Re-add':'Use'}</button></div><p>${esc(x.desc)}</p><div class="lbl">Suggested advisory: ${esc(x.cwe)} · ${esc(CWES[x.cwe]||'')}</div></div>`).join('');
+  $('samplerow').querySelectorAll('button').forEach(b=>b.onclick=async()=>{
+    $('aerr').textContent='';document.querySelectorAll('#samplerow button').forEach(x=>x.disabled=true);b.textContent='Adding…';
+    try{const m=await api('/api/repos/sample',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.id})});
+      $('addm').classList.add('hidden');repos=await api('/api/repos');tab='scan';await selectRepo(m.name)}
+    catch(e){$('aerr').textContent=e.message;document.querySelectorAll('#samplerow button').forEach(x=>x.disabled=false);b.textContent='Use'}})}
 $('aok').onclick=async()=>{
   $('aerr').textContent='';$('aok').disabled=true;$('aok').textContent='Adding… (cloning can take a minute)';
   try{

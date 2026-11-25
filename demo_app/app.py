@@ -52,6 +52,10 @@ class GitRepo(BaseModel):
     name: str | None = None
 
 
+class Sample(BaseModel):
+    id: str
+
+
 class Scan(BaseModel):
     repo: str
     cwe: str
@@ -100,6 +104,19 @@ def repos(tenant: str | None = None, s: dict = Depends(me)):
 def add_git(body: GitRepo, tenant: str | None = None, s: dict = Depends(me)):
     try:
         return svc.add_git(scope(s, tenant), body.url, body.ref, body.name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/samples")
+def samples(s: dict = Depends(me)):
+    return [{"id": k, "label": v["label"], "desc": v["desc"], "cwe": v["cwe"], "kind": v["kind"]} for k, v in svc.SAMPLES.items()]
+
+
+@app.post("/api/repos/sample")
+def add_sample(body: Sample, tenant: str | None = None, s: dict = Depends(me)):
+    try:
+        return svc.add_sample(scope(s, tenant), body.id)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
