@@ -33,3 +33,4 @@ vendor/codeguard/
 .scratch/
 out-pygoat-aws/
 data/
+out-proofs/
