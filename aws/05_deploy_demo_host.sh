@@ -18,7 +18,7 @@ TAGS="Key=$TAG_KEY,Value=$TAG_VALUE"
 
 echo "== app bundle -> s3://$BUCKET/app/"
 TMP="$(mktemp -d)"
-( cd "$ROOT" && { git ls-files -co --exclude-standard; find .antares/cli -type f -not -path '*/__pycache__/*' -not -path '*/tests/*'; } \
+( cd "$ROOT" && { git ls-files -co --exclude-standard; find .antares/cli -type f -not -path '*/__pycache__/*' -not -path '*/tests/*'; find vendor/codeguard -type f; } \
     | grep -Ev '^(out|out-[a-z-]+|targets|\.venv)/' | sort -u | tar -czf "$TMP/app.tgz" -T - )
 aws s3 cp "$TMP/app.tgz" "s3://$BUCKET/app/foundry-demo-app.tgz" --only-show-errors
 
