@@ -238,21 +238,28 @@ def comment_body(f: dict) -> str:
     return "\n".join(lines)
 
 
+def _status(rec: dict, token: str, slug: str, sha: str, state: str, desc: str) -> None:
+    """Commit status is nice-to-have: a token without 'Commit statuses' must not stop the review itself."""
+    try:
+        api(token, "POST", f"/repos/{slug}/statuses/{sha}", {"state": state, "context": CONTEXT, "description": desc[:140]})
+    except GhError as e:
+        rec["status_error"] = ("The token cannot set commit statuses. Add 'Commit statuses: read & write' for the red/green check. "
+                               f"({str(e)[:80]})")
+
+
 def review_pr(root: Path, tenant: str, c: dict, pr: dict, model: str) -> dict:
     num, sha = pr["number"], pr["head"]["sha"]
     token, slug = c["token"], c["slug"]
     rec = {"pr": num, "title": _clean(pr["title"], 120), "url": pr["html_url"], "sha": sha[:7], "author": pr["user"]["login"],
            "state": "pending", "started": time.time()}
     store.put(f"tenants/{tenant}/reviews/{num:05d}-{sha[:12]}.json", rec)
-    api(token, "POST", f"/repos/{slug}/statuses/{sha}", {"state": "pending", "context": CONTEXT,
-                                                         "description": "CodeGuard review in progress"})
+    _status(rec, token, slug, sha, "pending", "CodeGuard review in progress")
     try:
         diff = api(token, "GET", f"/repos/{slug}/pulls/{num}", accept="application/vnd.github.diff", raw=True)
         res = review_diff(root, tenant, model, pr["title"], diff)
         if not res.get("files"):      # e.g. only docs/rules changed: no comment, just a green status
             rec.update(res, state="success", finished=time.time())
-            api(token, "POST", f"/repos/{slug}/statuses/{sha}", {"state": "success", "context": CONTEXT,
-                                                                 "description": "No reviewable source changes"})
+            _status(rec, token, slug, sha, "success", "No reviewable source changes")
             store.put(f"tenants/{tenant}/reviews/{num:05d}-{sha[:12]}.json", rec)
             return rec
         blocking = [f for f in res["findings"] if f["severity"] != "low"]
@@ -271,14 +278,10 @@ def review_pr(root: Path, tenant: str, c: dict, pr: dict, model: str) -> dict:
         except GhError:   # e.g. a line GitHub cannot anchor: fall back to one plain comment
             api(token, "POST", f"/repos/{slug}/issues/{num}/comments", {"body": head + "\n\n" + "\n\n---\n\n".join(
                 f"`{f['file']}:{f['line']}`\n{comment_body(f)}" for f in res["findings"])})
-        api(token, "POST", f"/repos/{slug}/statuses/{sha}", {"state": rec["state"], "context": CONTEXT, "description": desc})
+        _status(rec, token, slug, sha, rec["state"], desc)
     except Exception as e:  # noqa: BLE001
         rec.update(state="error", error=str(e)[:200], finished=time.time())
-        try:
-            api(token, "POST", f"/repos/{slug}/statuses/{sha}", {"state": "error", "context": CONTEXT,
-                                                                 "description": "review could not run"})
-        except GhError:
-            pass
+        _status(rec, token, slug, sha, "error", "review could not run")
     store.put(f"tenants/{tenant}/reviews/{num:05d}-{sha[:12]}.json", rec)
     return rec
 
@@ -329,6 +332,12 @@ def poll_tenant(tenant: str, svc: Any) -> None:
     finally:
         if c:
             c["last_poll"] = time.time()
+            fresh = config(tenant)       # keep settings changed in the portal while this pass was running
+            if fresh:
+                for k in ("main_sha", "empty", "scan_queue", "main_events", "last_error", "last_poll"):
+                    if k in c:
+                        fresh[k] = c[k]
+                c = fresh
             store.put(_key(tenant), c)
         _BUSY.discard(tenant)
 

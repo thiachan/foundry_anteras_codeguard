@@ -219,7 +219,7 @@ footer.bot{display:flex;align-items:center;gap:14px;padding:8px 24px;background:
  <div class="lbl" id="setstate"></div>
  <form id="setform" style="display:flex;flex-direction:column;gap:10px">
   <div class="row"><label>GitHub repository link</label><input class="in" id="srepo" placeholder="https://github.com/owner/repository" autocomplete="off" required></div>
-  <div class="row"><label>Personal access token (PAT)</label><input class="in" id="stok" type="password" placeholder="fine-grained token for this one repository" autocomplete="off" required></div>
+  <div class="row"><label>Personal access token (PAT)</label><input class="in" id="stok" type="password" placeholder="fine-grained token for this one repository" autocomplete="off"></div>
   <div class="lbl">Token permissions: <b>Contents</b>, <b>Pull requests</b> and <b>Commit statuses</b> read &amp; write; <b>Metadata</b> read. It is stored server-side and never shown again. GitHub cannot reach this demo, so the portal checks the repository every 45 s (outbound only).</div>
   <div class="row"><label>Scan these advisories whenever main changes (comma-separated CWE ids)</label><input class="in" id="scwes" placeholder="CWE-78, CWE-89, CWE-502"></div>
   <label style="display:flex;gap:8px;align-items:center;font-weight:600;font-size:.8rem"><input type="checkbox" id="spr"> Review pull requests with CodeGuard (the "code evaluation on modified changes" stage)</label>
@@ -393,18 +393,19 @@ function drawProof(){const el=$('pout');if(!el)return;const P=PROOF;
 /* ---------- settings (GitHub) ---------- */
 async function openSettings(){
   await loadGh();const g=GH||{},hint=ME.tenants[tenant]?.github||{};
-  $('setstate').innerHTML=g.connected?`Connected to <b style="color:var(--ink)">${esc(g.slug)}</b> · branch ${esc(g.branch)} · token ${esc(g.token_hint)}${g.empty?' · repository is empty (waiting for the first commit)':''}. Enter the token again to replace it.`:'Not connected.';
+  $('setstate').innerHTML=g.connected?`Connected to <b style="color:var(--ink)">${esc(g.slug)}</b> · branch ${esc(g.branch)} · token ${esc(g.token_hint)}${g.empty?' · repository is empty (waiting for the first commit)':''}. Leave the token blank to keep it and only change the options below.`:'Not connected.';
   $('srepo').value=g.connected?'https://github.com/'+g.slug:(hint.repo_hint||'');
   $('stok').value='';$('serr').textContent='';
   $('scwes').value=(g.connected?g.scan_cwes:hint.scan_cwes||[]).join(', ');
   $('spr').checked=g.connected?g.pr_review:(hint.pr_review??true);
-  $('sok').textContent=g.connected?'Update':'Connect';$('soff').classList.toggle('hidden',!g.connected);
+  $('sok').textContent=g.connected?'Update':'Connect';$('stok').required=!g.connected;$('soff').classList.toggle('hidden',!g.connected);
   $('setm').classList.remove('hidden');
 }
 $('setbtn').onclick=openSettings;$('sclose').onclick=()=>$('setm').classList.add('hidden');
 $('soff').onclick=async()=>{if(confirm('Disconnect this repository? Reviews already posted stay on GitHub.')){await api('/api/github',{method:'DELETE'});GH=null;$('setm').classList.add('hidden');if(tab==='gh')renderGh()}};
 $('setform').onsubmit=async e=>{e.preventDefault();$('serr').textContent='';const b=$('sok');b.disabled=true;b.textContent='Connecting…';
-  try{await api('/api/github/connect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({repo:$('srepo').value,token:$('stok').value,pr_review:$('spr').checked,scan_cwes:$('scwes').value.split(/[,\s]+/).filter(Boolean).map(x=>x.toUpperCase())})});
+  try{if(GH?.connected&&!$('stok').value){await api('/api/github/settings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pr_review:$('spr').checked,scan_cwes:$('scwes').value.split(/[,\s]+/).filter(Boolean).map(x=>x.toUpperCase())})});$('setm').classList.add('hidden');await loadGh();if(tab==='gh')drawGh();return}
+    await api('/api/github/connect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({repo:$('srepo').value,token:$('stok').value,pr_review:$('spr').checked,scan_cwes:$('scwes').value.split(/[,\s]+/).filter(Boolean).map(x=>x.toUpperCase())})});
     $('setm').classList.add('hidden');repos=await api('/api/repos');drawRepos();if(tab==='gh')renderGh()}
   catch(x){$('serr').textContent=x.message}finally{b.disabled=false;b.textContent=GH?.connected?'Update':'Connect'}};
 
@@ -445,7 +446,7 @@ function drawGh(){
   const sev=x=>`<span class="pill sev-${esc(x.severity)}">${esc(x.severity)}</span>`;
   const det=cur?(cur.state==='error'?`<div class="lbl">Review could not run: ${esc(cur.error||'')}</div>`:cur.state==='pending'?'<div class="lbl">Reviewing…</div>':
     `<div class="lbl" style="color:var(--ink)">${esc(cur.summary||'')}</div>
-     <div class="lbl">${cur.files} file(s) checked against ${cur.rules} rules${cur.skipped?` · ${cur.skipped} skipped`:''}. <a href="${esc(cur.url)}" target="_blank" rel="noopener">Open PR #${cur.pr} on GitHub</a></div>
+     ${cur.status_error?`<div class="lbl" style="color:#b45309">${esc(cur.status_error)}</div>`:''}<div class="lbl">${cur.files} file(s) checked against ${cur.rules} rules${cur.skipped?` · ${cur.skipped} skipped`:''}. <a href="${esc(cur.url)}" target="_blank" rel="noopener">Open PR #${cur.pr} on GitHub</a></div>
      ${(cur.findings||[]).map(f=>`<div class="card" style="padding:10px 12px;gap:6px"><div>${sev(f)} <b>${esc(f.cwe)}</b> ${esc(f.title)}</div><div class="lbl">${esc(f.file)}:${f.line}</div><pre class="q" style="max-height:70px">${esc(f.quote)}</pre><div class="lbl">${esc(f.why)}</div>${f.fix?`<div class="lbl" style="color:var(--ink)">Suggested fix (posted as a one-click suggestion on the PR):</div><pre class="q" style="max-height:90px">${esc(f.fix)}</pre>`:''}</div>`).join('')||'<div class="lbl">No issues in this change.</div>'}`):'<div class="empty">Open a pull request on the repository.<br>It is picked up within a minute.</div>';
   $('pane').innerHTML=head+`<div id="pipe">${pipeStrip()}</div>
    <div class="bar2"><span class="lbl">Connected: <b style="color:var(--ink)">${esc(GH.slug)}</b> · branch ${esc(GH.branch)} · token ${esc(GH.token_hint)} · checked ${ago(GH.last_poll)}${GH.last_error?` · <span style="color:#dc2626">${esc(GH.last_error)}</span>`:''}</span><span style="flex:1"></span>
