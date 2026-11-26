@@ -26,7 +26,7 @@ from pathlib import Path
 
 import yaml
 
-from . import store
+from . import gh, store
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("DEMO_DATA", ROOT / "data"))
@@ -185,7 +185,7 @@ def _finish_repo(tenant: str, name: str, src: Path, meta: dict) -> dict:
     return meta
 
 
-def add_git(tenant: str, url: str, ref: str | None, name: str | None) -> dict:
+def add_git(tenant: str, url: str, ref: str | None, name: str | None, token: str | None = None) -> dict:
     url = url.strip()
     if not GIT_RE.match(url):
         raise ValueError("only https://github.com, gitlab.com or bitbucket.org repository URLs are accepted")
@@ -204,6 +204,10 @@ def add_git(tenant: str, url: str, ref: str | None, name: str | None) -> dict:
         cmd += ["--branch", ref]
     cmd += ["--", url, str(dest)]
     env = {"PATH": os.environ["PATH"], "HOME": str(DATA), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"}
+    if token:   # private repository: pass the token via env (not argv, which other processes can read)
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.extraheader",
+                   GIT_CONFIG_VALUE_0=f"Authorization: Basic {basic}")
     try:
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=150)
     except subprocess.TimeoutExpired:
@@ -267,7 +271,9 @@ def ensure_repo_local(tenant: str, repo: str) -> Path:
         add_sample(tenant, repo)
         return d
     if meta and meta["source"] == "git":
-        add_git(tenant, meta["url"], None if meta["ref"] == "default" else meta["ref"], repo)
+        gh_cfg = gh.config(tenant)
+        tok = gh_cfg["token"] if gh_cfg and gh_cfg["repo"] == repo else None
+        add_git(tenant, meta["url"], None if meta["ref"] == "default" else meta["ref"], repo, token=tok)
         return d
     raise ValueError("repository files are no longer on this host; please upload it again")
 
@@ -467,3 +473,44 @@ def rule_pack(tenant: str) -> list[dict]:
         out.append({"key": k["Key"].split("/rules/", 1)[1], "size": k["Size"], "modified": k["LastModified"].isoformat(),
                     "url": store.presign(k["Key"])})
     return out
+
+
+# ------------------------------------------------------------------ GitHub connection
+def load_model() -> str:
+    from foundry_poc.config import load_config
+    return load_config(ROOT / BASE_CONFIG).model
+
+
+def suggested_cwe(tenant: str, repo: str) -> str:
+    meta = store.get(_meta_key(tenant, repo)) or {}
+    return (meta.get("last_run") or {}).get("cwe") or meta.get("suggested_cwe") or "CWE-78"
+
+
+def refresh_github_repo(tenant: str, c: dict) -> None:
+    add_git(tenant, f"https://github.com/{c['slug']}", c["branch"], c["repo"], token=c["token"])
+
+
+def connect_github(tenant: str, slug: str, token: str, name: str | None = None) -> dict:
+    slug = slug.strip().removeprefix("https://github.com/").strip("/").removesuffix(".git")
+    if not gh.SLUG_RE.match(slug):
+        raise ValueError("repository must look like owner/name")
+    if not gh.TOKEN_RE.match(token.strip()):
+        raise ValueError("that does not look like a GitHub token")
+    token = token.strip()
+    try:
+        info = gh.api(token, "GET", f"/repos/{slug}")
+        head = gh.api(token, "GET", f"/repos/{slug}/commits/{info['default_branch']}")["sha"]
+        gh.api(token, "GET", f"/repos/{slug}/pulls?state=open&per_page=1")
+    except gh.GhError as e:
+        raise ValueError(str(e)) from None
+    repo = re.sub(r"[^a-z0-9-]+", "-", (name or slug.split("/")[1]).lower()).strip("-")[:41] or "repo"
+    c = {"slug": slug, "repo": repo, "branch": info["default_branch"], "token": token, "main_sha": head,
+         "private": bool(info.get("private")), "connected": time.time(), "main_events": []}
+    store.put(f"tenants/{tenant}/github.json", c)      # store first: ensure_repo_local/add_git read the token from here
+    try:
+        add_git(tenant, f"https://github.com/{slug}", info["default_branch"], repo, token=token)
+    except Exception:
+        gh.disconnect(tenant)
+        raise
+    gh.kick(tenant, sys.modules[__name__])
+    return gh.public_view(tenant)

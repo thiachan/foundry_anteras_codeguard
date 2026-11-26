@@ -6,6 +6,8 @@ session, never from request parameters (operators may pass ?tenant=).
 """
 from __future__ import annotations
 
+import threading
+
 import os
 import shutil
 import tempfile
@@ -17,7 +19,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from . import service as svc
-from . import store
+from . import gh, store
 
 app = FastAPI(title="Foundry + Antares + CodeGuard managed service", docs_url=None, redoc_url=None)
 COOKIE = "mssp_session"
@@ -59,6 +61,11 @@ class Sample(BaseModel):
 class Scan(BaseModel):
     repo: str
     cwe: str
+
+
+class GhConnect(BaseModel):
+    repo: str
+    token: str
 
 
 class Proof(BaseModel):
@@ -223,6 +230,48 @@ def portfolio(s: dict = Depends(me)):
         rows.append({"tenant": tid, "name": t["name"], "industry": t.get("industry"), "repos": rs,
                      "rules": len([k for k in svc.rule_pack(tid)])})
     return rows
+
+
+@app.on_event("startup")
+def _start_github_poller():
+    threading.Thread(target=gh.poll_loop, args=(svc,), daemon=True).start()
+
+
+@app.get("/api/github")
+def github_status(tenant: str | None = None, s: dict = Depends(me)):
+    return gh.public_view(scope(s, tenant))
+
+
+@app.post("/api/github/connect")
+def github_connect(body: GhConnect, tenant: str | None = None, s: dict = Depends(me)):
+    try:
+        return svc.connect_github(scope(s, tenant), body.repo, body.token)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/github/sync")
+def github_sync(tenant: str | None = None, s: dict = Depends(me)):
+    t = scope(s, tenant)
+    if not gh.config(t):
+        raise HTTPException(400, "not connected")
+    gh.kick(t, svc)
+    return {"ok": True}
+
+
+@app.post("/api/github/install-rules")
+def github_install(tenant: str | None = None, s: dict = Depends(me)):
+    t = scope(s, tenant)
+    try:
+        return gh.install_rules(svc.ROOT, t)
+    except gh.GhError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/github")
+def github_disconnect(tenant: str | None = None, s: dict = Depends(me)):
+    gh.disconnect(scope(s, tenant))
+    return {"ok": True}
 
 
 @app.get("/api/health")

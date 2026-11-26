@@ -118,3 +118,19 @@ Add repositories by public Git URL (github.com, gitlab.com, bitbucket.org; shall
 ZIP upload (60 MB; unsafe paths and symlinks are rejected). Antares ranks files in any language; Foundry verification
 is Python-only. `python scripts/seed_demo_tenants.py --scans` pre-loads one public repo and scan per tenant.
 The CodeGuard proof tab runs `foundry_poc/proof.py`; see `docs/MSSP-OFFERING.md` for the evidence and positioning.
+
+## Change review on a real GitHub repository (PR gate)
+
+Tab **Change review**. The host cannot receive GitHub webhooks (443 is restricted to your IPs), so it polls the repository
+every 45 s (outbound only) and posts back.
+
+1. Create a repo (public or private) and a fine-grained token for that one repo: Contents RW, Pull requests RW, Commit statuses RW, Metadata R.
+2. Portal -> *Change review* -> enter `owner/repo` and the token. The repo also appears in the left panel.
+3. Open a pull request that adds vulnerable code (e.g. `os.popen("ping " + host)`). Within ~1 minute: inline review comments with
+   one-click `suggestion` fixes, and a commit status `managed-code-security/codeguard` (red when issues are found).
+   Fix it in the PR; the new commit is re-reviewed (status goes green).
+4. Merge it: the new commit on the default branch starts an Antares + Foundry scan of the repo (Exposure scan tab).
+5. *Install CodeGuard rules* opens a PR adding the core + learned rules to `.cursor/rules/`.
+
+The PR review works for any language (LLM + CodeGuard rules, evidence-gated: a finding must quote an added line). The main-branch
+scan is Python-only (Foundry verification). The token is kept in the tenant's S3 prefix and never returned to the browser.
