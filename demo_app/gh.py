@@ -316,6 +316,12 @@ def poll_tenant(tenant: str, svc: Any) -> None:
                 c["last_error"] = f"could not sync repository: {str(e)[:150]}"
         elif head and not c.get("main_sha"):
             c["main_sha"] = head
+        if c.get("install_rules_request"):        # asked for from outside the portal (e.g. by the MSSP's engineer)
+            c["install_rules_request"] = False
+            try:
+                c["rules_pr"] = install_rules(svc.ROOT, tenant)
+            except Exception as e:  # noqa: BLE001
+                c["rules_pr"] = {"error": str(e)[:200]}
         if c.get("scan_queue"):
             try:
                 cwe = c["scan_queue"][0]
@@ -334,7 +340,7 @@ def poll_tenant(tenant: str, svc: Any) -> None:
             c["last_poll"] = time.time()
             fresh = config(tenant)       # keep settings changed in the portal while this pass was running
             if fresh:
-                for k in ("main_sha", "empty", "scan_queue", "main_events", "last_error", "last_poll"):
+                for k in ("main_sha", "empty", "scan_queue", "main_events", "last_error", "last_poll", "rules_pr", "install_rules_request"):
                     if k in c:
                         fresh[k] = c[k]
                 c = fresh
@@ -374,6 +380,9 @@ def install_rules(root: Path, tenant: str) -> dict:
     if not c:
         raise GhError("connect a repository first")
     token, slug = c["token"], c["slug"]
+    for pr in api(token, "GET", f"/repos/{slug}/pulls?state=open&per_page=30"):      # don't open a duplicate
+        if pr["head"]["ref"].startswith("managed-code-security/rules-"):
+            return {"url": pr["html_url"], "number": pr["number"], "rules": 0, "existing": True}
     files: dict[str, bytes] = {}
     for f in sorted((root / "vendor" / "codeguard" / CODEGUARD_VERSION / "rules").glob("*.mdc")):
         files[f.name] = f.read_bytes()
