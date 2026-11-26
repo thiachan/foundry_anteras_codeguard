@@ -490,7 +490,25 @@ def refresh_github_repo(tenant: str, c: dict) -> None:
     add_git(tenant, f"https://github.com/{c['slug']}", c["branch"], c["repo"], token=c["token"])
 
 
-def connect_github(tenant: str, slug: str, token: str, name: str | None = None) -> dict:
+def repo_findings(tenant: str, repo: str) -> list[dict]:
+    """Confirmed findings from the latest scan of each advisory (CWE) for this repository."""
+    latest: dict[str, dict] = {}
+    for k in sorted(store.list_keys(f"tenants/{tenant}/runs/"), key=lambda k: k["LastModified"]):
+        if k["Key"].endswith(".json"):
+            r = store.get(k["Key"])
+            if r and r.get("repo") == repo:
+                latest[r["cwe"]] = r
+    seen, out = set(), []
+    for r in latest.values():                 # overlapping scans report the same line more than once
+        for f in r.get("findings", []):
+            if f.get("verdict") == "true-positive" and (f["file"], f["line"]) not in seen:
+                seen.add((f["file"], f["line"]))
+                out.append(f)
+    return out
+
+
+def connect_github(tenant: str, slug: str, token: str, name: str | None = None, pr_review: bool | None = None,
+                   scan_cwes: list[str] | None = None) -> dict:
     slug = slug.strip().removeprefix("https://github.com/").strip("/").removesuffix(".git")
     if not gh.SLUG_RE.match(slug):
         raise ValueError("repository must look like owner/name")
@@ -499,18 +517,23 @@ def connect_github(tenant: str, slug: str, token: str, name: str | None = None) 
     token = token.strip()
     try:
         info = gh.api(token, "GET", f"/repos/{slug}")
-        head = gh.api(token, "GET", f"/repos/{slug}/commits/{info['default_branch']}")["sha"]
         gh.api(token, "GET", f"/repos/{slug}/pulls?state=open&per_page=1")
+        head = gh._head({"token": token, "slug": slug, "branch": info["default_branch"]})   # None: empty repository
     except gh.GhError as e:
         raise ValueError(str(e)) from None
+    defaults = tenants().get(tenant, {}).get("github", {})
+    pr_review = defaults.get("pr_review", True) if pr_review is None else pr_review
+    scan_cwes = [x for x in (scan_cwes if scan_cwes is not None else defaults.get("scan_cwes", [])) if CWE_RE.match(x)][:6]
     repo = re.sub(r"[^a-z0-9-]+", "-", (name or slug.split("/")[1]).lower()).strip("-")[:41] or "repo"
     c = {"slug": slug, "repo": repo, "branch": info["default_branch"], "token": token, "main_sha": head,
-         "private": bool(info.get("private")), "connected": time.time(), "main_events": []}
+         "private": bool(info.get("private")), "connected": time.time(), "main_events": [],
+         "pr_review": pr_review, "scan_cwes": scan_cwes, "empty": head is None}
     store.put(f"tenants/{tenant}/github.json", c)      # store first: ensure_repo_local/add_git read the token from here
-    try:
-        add_git(tenant, f"https://github.com/{slug}", info["default_branch"], repo, token=token)
-    except Exception:
-        gh.disconnect(tenant)
-        raise
+    if head is not None:
+        try:
+            add_git(tenant, f"https://github.com/{slug}", info["default_branch"], repo, token=token)
+        except Exception:
+            gh.disconnect(tenant)
+            raise
     gh.kick(tenant, sys.modules[__name__])
     return gh.public_view(tenant)

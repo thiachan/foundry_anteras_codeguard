@@ -66,6 +66,13 @@ class Scan(BaseModel):
 class GhConnect(BaseModel):
     repo: str
     token: str
+    pr_review: bool | None = None
+    scan_cwes: list[str] | None = None
+
+
+class GhSettings(BaseModel):
+    pr_review: bool
+    scan_cwes: list[str]
 
 
 class Proof(BaseModel):
@@ -245,7 +252,7 @@ def github_status(tenant: str | None = None, s: dict = Depends(me)):
 @app.post("/api/github/connect")
 def github_connect(body: GhConnect, tenant: str | None = None, s: dict = Depends(me)):
     try:
-        return svc.connect_github(scope(s, tenant), body.repo, body.token)
+        return svc.connect_github(scope(s, tenant), body.repo, body.token, None, body.pr_review, body.scan_cwes)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -264,6 +271,44 @@ def github_install(tenant: str | None = None, s: dict = Depends(me)):
     t = scope(s, tenant)
     try:
         return gh.install_rules(svc.ROOT, t)
+    except gh.GhError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/github/settings")
+def github_settings(body: GhSettings, tenant: str | None = None, s: dict = Depends(me)):
+    t = scope(s, tenant)
+    c = gh.config(t)
+    if not c:
+        raise HTTPException(400, "not connected")
+    c["pr_review"] = body.pr_review
+    c["scan_cwes"] = [x for x in body.scan_cwes if svc.CWE_RE.match(x)][:6]
+    store.put(f"tenants/{t}/github.json", c)
+    return gh.public_view(t)
+
+
+@app.post("/api/github/seed")
+def github_seed(tenant: str | None = None, s: dict = Depends(me)):
+    t = scope(s, tenant)
+    if not svc.tenants()[t].get("github", {}).get("demo_seed"):
+        raise HTTPException(403, "demo code is not enabled for this customer")
+    try:
+        return gh.seed_repo(svc.ROOT, t)
+    except gh.GhError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/github/fix")
+def github_fix(tenant: str | None = None, s: dict = Depends(me)):
+    t = scope(s, tenant)
+    c = gh.config(t)
+    if not c:
+        raise HTTPException(400, "not connected")
+    findings = svc.repo_findings(t, c["repo"])
+    if not findings:
+        raise HTTPException(400, "no confirmed findings yet: run the scans first")
+    try:
+        return gh.fix_code(svc.ROOT, t, findings, svc.load_model())
     except gh.GhError as e:
         raise HTTPException(400, str(e))
 

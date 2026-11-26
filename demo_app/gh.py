@@ -81,7 +81,9 @@ def public_view(tenant: str) -> dict:
     if not c:
         return {"connected": False}
     return {"connected": True, "slug": c["slug"], "repo": c["repo"], "branch": c["branch"],
-            "token_hint": "…" + c["token"][-4:], "main_sha": (c.get("main_sha") or "")[:7],
+            "token_hint": "…" + c["token"][-4:], "main_sha": (c.get("main_sha") or "")[:7], "empty": bool(c.get("empty")),
+            "pr_review": c.get("pr_review", True), "scan_cwes": c.get("scan_cwes") or [],
+            "queue": c.get("scan_queue") or [], "fixes": c.get("fixes", [])[-3:][::-1],
             "last_poll": c.get("last_poll"), "last_error": c.get("last_error"), "polling": tenant in _BUSY,
             "main_events": c.get("main_events", [])[-5:][::-1],
             "reviews": reviews(tenant, limit=15)}
@@ -247,6 +249,12 @@ def review_pr(root: Path, tenant: str, c: dict, pr: dict, model: str) -> dict:
     try:
         diff = api(token, "GET", f"/repos/{slug}/pulls/{num}", accept="application/vnd.github.diff", raw=True)
         res = review_diff(root, tenant, model, pr["title"], diff)
+        if not res.get("files"):      # e.g. only docs/rules changed: no comment, just a green status
+            rec.update(res, state="success", finished=time.time())
+            api(token, "POST", f"/repos/{slug}/statuses/{sha}", {"state": "success", "context": CONTEXT,
+                                                                 "description": "No reviewable source changes"})
+            store.put(f"tenants/{tenant}/reviews/{num:05d}-{sha[:12]}.json", rec)
+            return rec
         blocking = [f for f in res["findings"] if f["severity"] != "low"]
         rec.update(res, state="failure" if blocking else "success", finished=time.time())
         desc = (f"{len(blocking)} security issue(s) to fix" if blocking else "No blocking security issues")[:140]
@@ -286,24 +294,34 @@ def poll_tenant(tenant: str, svc: Any) -> None:
         if not c:
             return
         c["last_error"] = None
-        for pr in api(c["token"], "GET", f"/repos/{c['slug']}/pulls?state=open&per_page=20"):
-            sha = pr["head"]["sha"]
-            if store.get(f"tenants/{tenant}/reviews/{pr['number']:05d}-{sha[:12]}.json"):
-                continue
-            with REVIEW_LOCK:
-                review_pr(svc.ROOT, tenant, c, pr, svc.load_model())
-        head = api(c["token"], "GET", f"/repos/{c['slug']}/commits/{c['branch']}")["sha"]
-        if c.get("main_sha") and head != c["main_sha"]:
+        if c.get("pr_review", True):
+            for pr in api(c["token"], "GET", f"/repos/{c['slug']}/pulls?state=open&per_page=20"):
+                sha = pr["head"]["sha"]
+                if store.get(f"tenants/{tenant}/reviews/{pr['number']:05d}-{sha[:12]}.json"):
+                    continue
+                with REVIEW_LOCK:
+                    review_pr(svc.ROOT, tenant, c, pr, svc.load_model())
+        head = _head(c)
+        if head and head != c.get("main_sha") and (c.get("main_sha") or c.get("empty")):
+            # "Merge to main" -> Antares + Foundry review of the whole repository, one scan per configured advisory
             try:
                 svc.refresh_github_repo(tenant, c)
-                job = svc.start_scan(tenant, c["repo"], c.get("scan_cwe") or svc.suggested_cwe(tenant, c["repo"]))
-                c.setdefault("main_events", []).append({"sha": head[:7], "time": time.time(), "scan": job["id"],
-                                                        "cwe": job["cwe"]})
-                c["main_sha"] = head
-            except RuntimeError:
-                pass          # a scan is running; the same commit is picked up on the next pass
-        elif not c.get("main_sha"):
+                c["main_sha"], c["empty"] = head, False
+                c["scan_queue"] = list(c.get("scan_cwes") or [svc.suggested_cwe(tenant, c["repo"])])
+                c.setdefault("main_events", []).append({"sha": head[:7], "time": time.time(), "scans": []})
+            except Exception as e:  # noqa: BLE001
+                c["last_error"] = f"could not sync repository: {str(e)[:150]}"
+        elif head and not c.get("main_sha"):
             c["main_sha"] = head
+        if c.get("scan_queue"):
+            try:
+                cwe = c["scan_queue"][0]
+                job = svc.start_scan(tenant, c["repo"], cwe)
+                c["scan_queue"].pop(0)
+                if c.get("main_events"):
+                    c["main_events"][-1]["scans"].append({"cwe": cwe, "id": job["id"]})
+            except RuntimeError:
+                pass          # a scan is running; the next one starts on a following pass
     except Exception as e:  # noqa: BLE001
         c = config(tenant) or c
         if c:
@@ -313,6 +331,15 @@ def poll_tenant(tenant: str, svc: Any) -> None:
             c["last_poll"] = time.time()
             store.put(_key(tenant), c)
         _BUSY.discard(tenant)
+
+
+def _head(c: dict) -> str | None:
+    try:
+        return api(c["token"], "GET", f"/repos/{c['slug']}/commits/{c['branch']}")["sha"]
+    except GhError as e:
+        if "409" in str(e) or "empty" in str(e).lower():     # repository has no commits yet
+            return None
+        raise
 
 
 def poll_loop(svc: Any) -> None:
@@ -362,3 +389,83 @@ def install_rules(root: Path, tenant: str) -> dict:
                  "this repository's confirmed findings. AI coding assistants that read these rules (Cursor, and others via "
                  "their rules/instructions files) will avoid writing these weaknesses.\n\n_Managed Code Security_")})
     return {"url": pr["html_url"], "number": pr["number"], "rules": len(files)}
+
+
+# ------------------------------------------------------------------ demo code + fix step
+def _put_file(token: str, slug: str, branch: str, path: str, data: bytes, message: str) -> None:
+    sha = None
+    try:
+        sha = api(token, "GET", f"/repos/{slug}/contents/{path}?ref={branch}").get("sha")
+    except GhError:
+        pass
+    body = {"message": message, "branch": branch, "content": base64.b64encode(data).decode()}
+    if sha:
+        body["sha"] = sha
+    api(token, "PUT", f"/repos/{slug}/contents/{path}", body)
+
+
+def seed_repo(root: Path, tenant: str) -> dict:
+    """Commit the bundled intentionally-vulnerable demo service to the default branch (demo tenants only)."""
+    c = config(tenant)
+    if not c:
+        raise GhError("connect a repository first")
+    src = root / "samples" / "meridian-bad"
+    files = sorted(src.glob("*.py"))
+    for f in files:
+        _put_file(c["token"], c["slug"], c["branch"], f.name, f.read_bytes(), f"Add {f.name}")
+    return {"files": [f.name for f in files], "branch": c["branch"]}
+
+
+FIX_SYSTEM = """You fix security weaknesses in one source file. Apply the project security rules below.
+Fix ONLY the listed findings, keep everything else (names, routes, behaviour, imports used elsewhere) unchanged, and
+prefer the standard safe API (parameterized queries, no shell, safe loaders, allow-lists, environment variables for secrets).
+Return the COMPLETE fixed file in a single ```python block and nothing else."""
+
+
+def fix_code(root: Path, tenant: str, findings: list[dict], model: str) -> dict:
+    """'Fix the code based on security evaluation results': rewrite each affected file with the rules in context
+    and commit to the default branch (the PR evaluation stage is skipped for this flow)."""
+    import ast
+    from foundry_poc.llm import BedrockBackend
+    c = config(tenant)
+    if not c:
+        raise GhError("connect a repository first")
+    token, slug, branch = c["token"], c["slug"], c["branch"]
+    rules, _ = _rules_text(root, tenant, root / ".scratch" / f"fix-{tenant}")
+    by_file: dict[str, list[dict]] = {}
+    for f in findings:
+        by_file.setdefault(f["file"], []).append(f)
+    done, skipped = [], []
+    for path, fs in by_file.items():
+        if not path.endswith(".py") or ".." in path or path.startswith("/"):
+            skipped.append({"file": path, "why": "not a Python file"})
+            continue
+        cur = api(token, "GET", f"/repos/{slug}/contents/{path}?ref={branch}")
+        old = base64.b64decode(cur["content"]).decode("utf-8", "replace")
+        todo = "\n".join(f"- line {f['line']}: {f['title']} ({f['class']})\n    {(f.get('evidence') or {}).get('quote') or ''}"
+                         for f in fs)
+        text = ""
+        for mid in (model, "global.anthropic.claude-sonnet-4-6"):
+            text, _u = BedrockBackend(mid, root / ".scratch", honor_env=False).complete(
+                f"File: {path}\n\nFindings to fix:\n{todo}\n\nCurrent file:\n```python\n{old}\n```", system=FIX_SYSTEM + "\n" + rules)
+            if text.strip():
+                break
+        m = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
+        new = (m.group(1) if m else "").strip() + "\n"
+        try:
+            ast.parse(new)
+        except SyntaxError:
+            skipped.append({"file": path, "why": "the rewrite did not parse; left unchanged"})
+            continue
+        if _norm(new) == _norm(old):
+            skipped.append({"file": path, "why": "no change produced"})
+            continue
+        api(token, "PUT", f"/repos/{slug}/contents/{path}", {
+            "message": f"Fix {len(fs)} security finding(s) in {path}\n\n" + "\n".join(f"- {f['title']} ({f['class']})" for f in fs)
+                       + "\n\nManaged Code Security: fixed with CodeGuard + learned rules in context.",
+            "branch": branch, "sha": cur["sha"], "content": base64.b64encode(new.encode()).decode()})
+        done.append({"file": path, "findings": len(fs)})
+    c = config(tenant) or c
+    c.setdefault("fixes", []).append({"time": time.time(), "files": done, "skipped": skipped})
+    store.put(_key(tenant), c)
+    return {"fixed": done, "skipped": skipped}
