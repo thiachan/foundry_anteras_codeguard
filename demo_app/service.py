@@ -179,8 +179,9 @@ def _finish_repo(tenant: str, name: str, src: Path, meta: dict) -> dict:
     if size > MAX_REPO_BYTES or n > MAX_FILES:
         raise ValueError(f"repository too large for the demo ({n} files, {size // 2**20} MB)")
     py = sum(1 for _ in src.rglob("*.py"))
+    old = store.get(_meta_key(tenant, name)) or {}      # a re-clone (e.g. after a merge) keeps the last scan summary
     meta = {**meta, "name": name, "files": n, "mb": round(size / 2**20, 1), "python_files": py,
-            "added": time.time(), "last_run": None}
+            "added": time.time(), "last_run": old.get("last_run")}
     store.put(_meta_key(tenant, name), meta)
     return meta
 
@@ -525,8 +526,10 @@ def connect_github(tenant: str, slug: str, token: str, name: str | None = None, 
     pr_review = defaults.get("pr_review", True) if pr_review is None else pr_review
     scan_cwes = [x for x in (scan_cwes if scan_cwes is not None else defaults.get("scan_cwes", [])) if CWE_RE.match(x)][:6]
     repo = re.sub(r"[^a-z0-9-]+", "-", (name or slug.split("/")[1]).lower()).strip("-")[:41] or "repo"
-    c = {"slug": slug, "repo": repo, "branch": info["default_branch"], "token": token, "main_sha": head,
-         "private": bool(info.get("private")), "connected": time.time(), "main_events": [],
+    prev = gh.config(tenant) or {}
+    keep = {k: prev[k] for k in ("main_events", "fixes", "rules_pr") if prev.get("slug") == slug and k in prev}
+    c = {**keep, "slug": slug, "repo": repo, "branch": info["default_branch"], "token": token, "main_sha": head,
+         "private": bool(info.get("private")), "connected": time.time(), "main_events": keep.get("main_events", []),
          "pr_review": pr_review, "scan_cwes": scan_cwes, "empty": head is None}
     store.put(f"tenants/{tenant}/github.json", c)      # store first: ensure_repo_local/add_git read the token from here
     if head is not None:

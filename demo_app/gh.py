@@ -76,11 +76,35 @@ def config(tenant: str) -> dict | None:
     return store.get(_key(tenant))
 
 
-def public_view(tenant: str) -> dict:
+FIXING: dict[str, dict] = {}
+
+
+def _scan_summary(tenant: str, repo: str) -> list[dict]:
+    latest: dict[str, dict] = {}
+    for k in sorted(store.list_keys(f"tenants/{tenant}/runs/"), key=lambda k: k["LastModified"]):
+        if k["Key"].endswith(".json"):
+            r = store.get(k["Key"])
+            if r and r.get("repo") == repo:
+                latest[r["cwe"]] = r
+    return [{"cwe": r["cwe"], "id": r["id"], "finished": r.get("finished"),
+             "findings": sum(1 for f in r.get("findings", []) if f.get("verdict") == "true-positive")}
+            for r in latest.values()]
+
+
+def public_view(tenant: str, svc: Any = None) -> dict:
     c = config(tenant)
     if not c:
         return {"connected": False}
-    return {"connected": True, "slug": c["slug"], "repo": c["repo"], "branch": c["branch"],
+    job = next(({"cwe": j["cwe"], "step": j.get("step")} for j in (svc.JOBS.values() if svc else [])
+                if j["kind"] == "scan" and j["tenant"] == tenant and j["status"] == "running"), None)
+    core = 0
+    if svc:
+        from foundry_poc.prevention import CODEGUARD_VERSION
+        core = len(list((svc.ROOT / "vendor" / "codeguard" / CODEGUARD_VERSION / "rules").glob("*.mdc")))
+    extra = {"scans": _scan_summary(tenant, c["repo"]), "scan_job": job, "fixing": FIXING.get(tenant),
+             "core_rules": core, "rules_pr": c.get("rules_pr"),
+             "total_findings": len(svc.repo_findings(tenant, c["repo"])) if svc else 0}
+    return {**extra, "connected": True, "slug": c["slug"], "repo": c["repo"], "branch": c["branch"],
             "token_hint": "…" + c["token"][-4:], "main_sha": (c.get("main_sha") or "")[:7], "empty": bool(c.get("empty")),
             "pr_review": c.get("pr_review", True), "scan_cwes": c.get("scan_cwes") or [],
             "queue": c.get("scan_queue") or [], "fixes": c.get("fixes", [])[-3:][::-1],
@@ -440,7 +464,7 @@ prefer the standard safe API (parameterized queries, no shell, safe loaders, all
 Return the COMPLETE fixed file in a single ```python block and nothing else."""
 
 
-def fix_code(root: Path, tenant: str, findings: list[dict], model: str) -> dict:
+def fix_code(root: Path, tenant: str, findings: list[dict], model: str, progress: Any = None) -> dict:
     """'Fix the code based on security evaluation results': rewrite each affected file with the rules in context
     and commit to the default branch (the PR evaluation stage is skipped for this flow)."""
     import ast
@@ -454,7 +478,9 @@ def fix_code(root: Path, tenant: str, findings: list[dict], model: str) -> dict:
     for f in findings:
         by_file.setdefault(f["file"], []).append(f)
     done, skipped = [], []
-    for path, fs in by_file.items():
+    for i, (path, fs) in enumerate(by_file.items(), 1):
+        if progress:
+            progress(f"rewriting {path} ({i}/{len(by_file)})")
         if not path.endswith(".py") or ".." in path or path.startswith("/"):
             skipped.append({"file": path, "why": "not a Python file"})
             continue
@@ -484,6 +510,27 @@ def fix_code(root: Path, tenant: str, findings: list[dict], model: str) -> dict:
             "branch": branch, "sha": cur["sha"], "content": base64.b64encode(new.encode()).decode()})
         done.append({"file": path, "findings": len(fs)})
     c = config(tenant) or c
-    c.setdefault("fixes", []).append({"time": time.time(), "files": done, "skipped": skipped})
+    c.setdefault("fixes", []).append({"time": time.time(), "files": done, "skipped": skipped, "before": len(findings)})
     store.put(_key(tenant), c)
     return {"fixed": done, "skipped": skipped}
+
+
+def start_fix(root: Path, tenant: str, findings: list[dict], model: str) -> dict:
+    if tenant in FIXING:
+        raise GhError("a fix is already running")
+    FIXING[tenant] = {"started": time.time(), "step": "starting", "files": len({f["file"] for f in findings})}
+
+    def run() -> None:
+        try:
+            fix_code(root, tenant, findings, model, progress=lambda m: FIXING[tenant].__setitem__("step", m))
+        except Exception as e:  # noqa: BLE001
+            c = config(tenant)
+            if c:
+                c.setdefault("fixes", []).append({"time": time.time(), "files": [], "skipped": [], "error": str(e)[:200],
+                                                  "before": len(findings)})
+                store.put(_key(tenant), c)
+        finally:
+            FIXING.pop(tenant, None)
+
+    threading.Thread(target=run, daemon=True).start()
+    return {"started": True, "files": FIXING[tenant]["files"]}

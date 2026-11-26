@@ -246,7 +246,7 @@ def _start_github_poller():
 
 @app.get("/api/github")
 def github_status(tenant: str | None = None, s: dict = Depends(me)):
-    return gh.public_view(scope(s, tenant))
+    return gh.public_view(scope(s, tenant), svc)
 
 
 @app.post("/api/github/connect")
@@ -284,7 +284,7 @@ def github_settings(body: GhSettings, tenant: str | None = None, s: dict = Depen
     c["pr_review"] = body.pr_review
     c["scan_cwes"] = [x for x in body.scan_cwes if svc.CWE_RE.match(x)][:6]
     store.put(f"tenants/{t}/github.json", c)
-    return gh.public_view(t)
+    return gh.public_view(t, svc)
 
 
 @app.post("/api/github/seed")
@@ -308,7 +308,7 @@ def github_fix(tenant: str | None = None, s: dict = Depends(me)):
     if not findings:
         raise HTTPException(400, "no confirmed findings yet: run the scans first")
     try:
-        return gh.fix_code(svc.ROOT, t, findings, svc.load_model())
+        return gh.start_fix(svc.ROOT, t, findings, svc.load_model())
     except gh.GhError as e:
         raise HTTPException(400, str(e))
 

@@ -91,7 +91,11 @@ body.explain .say{display:block}
 .find{display:flex;flex-direction:column;gap:3px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:all .2s ease;background:#fff;text-align:left;width:100%}
 .find:hover{background:var(--alt);box-shadow:0 4px 14px rgba(0,0,0,.08)}.find .t{font-size:.78rem;font-weight:600;line-height:1.35}.find .m{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:.66rem;color:var(--meta)}
 .list{display:flex;flex-direction:column;gap:7px}
-.pipe{display:flex;align-items:stretch;gap:6px}.pb{flex:1;min-width:0;border:1px solid var(--line);border-radius:12px;background:#fff;padding:9px 10px;display:flex;flex-direction:column;gap:4px}.pb .tg{font-size:.6rem;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#0277bd}.pb .nm{font-size:.8rem;font-weight:700;color:var(--ink);line-height:1.25}.pb .st{font-size:.7rem;color:var(--body);line-height:1.35}.pb.live{border-color:rgba(4,159,217,.45)}.pb.dim{opacity:.55}.pa{display:flex;align-items:center;color:var(--meta)}.ploop{font-size:.7rem;color:#c2185b;border-top:2px solid #e91e63;margin:2px 14px 0;padding-top:4px;text-align:center}
+.pipe{display:flex;align-items:stretch;gap:6px}.pb{flex:1;min-width:0;border:1px solid var(--line);border-radius:12px;background:#fff;padding:9px 10px;display:flex;flex-direction:column;gap:4px}.pb .tg{font-size:.6rem;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#0277bd}.pb .nm{font-size:.8rem;font-weight:700;color:var(--ink);line-height:1.25}.pb .st{font-size:.7rem;color:var(--body);line-height:1.35}.pb{position:relative}.pb.live{border-color:rgba(4,159,217,.45)}.pb.dim{opacity:.55}
+.pb.run{border-color:#0277bd;background:#e6f3fc;animation:pbp 1.4s ease-in-out infinite}.pb.done{border-color:#43a047;background:#f1f8f2}.pb.idle{background:#fff}
+.pb .sc{position:absolute;top:8px;right:8px;font-size:.56rem;font-weight:800;letter-spacing:.4px;text-transform:uppercase;padding:2px 7px;border-radius:100px}
+.pb.run .sc{background:#0277bd;color:#fff}.pb.done .sc{background:#43a047;color:#fff}.pb.idle .sc,.pb.dim .sc{background:#eef0f3;color:var(--meta)}
+@keyframes pbp{0%,100%{box-shadow:0 0 0 0 rgba(2,119,189,.0)}50%{box-shadow:0 0 0 4px rgba(2,119,189,.22)}}.pa{display:flex;align-items:center;color:var(--meta)}.ploop{font-size:.7rem;color:#c2185b;border-top:2px solid #e91e63;margin:2px 14px 0;padding-top:4px;text-align:center}
 .rv{width:100%;border-collapse:collapse;font-size:.8rem}.rv th{text-align:left;font-size:.62rem;text-transform:uppercase;letter-spacing:.4px;color:var(--meta);padding:6px 10px;border-bottom:1px solid var(--line)}.rv td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}.rv tr.r{cursor:pointer}.rv tr.r:hover{background:var(--alt)}.rv tr.sel{background:rgba(4,159,217,.07)}
 pre.q .ln{display:block}pre.q .ln.add{background:rgba(106,191,75,.28);box-shadow:inset 3px 0 #6abf4b}pre.q .ln.del{background:rgba(220,38,38,.22);box-shadow:inset 3px 0 #dc2626}.dlegend{display:flex;gap:14px;font-size:.72rem;color:var(--body)}.dlegend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}pre.q{position:relative;background:var(--dark);color:var(--dtext);border-radius:10px;padding:9px 11px;font:.7rem/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;overflow:auto}
 .rule{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;font:600 .72rem ui-monospace,Menlo,monospace;border:1px solid var(--line);text-decoration:none;color:var(--ink);transition:all .2s ease}
@@ -297,7 +301,7 @@ $('logbtn').onclick=()=>$('drawer').classList.toggle('open');$('xlog').onclick=(
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('drawer').classList.remove('open');$('addm').classList.add('hidden')}});
 function render(){
   document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
-  clearInterval(GHT);({scan:renderScan,proof:renderProof,gh:renderGh,port:renderPort,cat:renderCat})[tab]();
+  clearTimeout(GHT);({scan:renderScan,proof:renderProof,gh:renderGh,port:renderPort,cat:renderCat})[tab]();
 }
 
 /* ---------- scan ---------- */
@@ -414,21 +418,31 @@ const ago=t=>{if(!t)return '—';const s=Math.max(0,Date.now()/1000-t);return s<
 async function renderGh(){
   $('pane').innerHTML='<div class="empty">Loading…</div>';
   await loadGh();drawGh();
-  GHT=setInterval(async()=>{if(tab!=='gh'||!$('setm').classList.contains('hidden'))return;await loadGh();drawGh()},8000);
+  ghTick();
 }
+function ghBusy(){return !!(GH&&(GH.polling||GH.fixing||GH.scan_job||(GH.queue||[]).length))}
+function ghTick(){clearTimeout(GHT);GHT=setTimeout(async()=>{if(tab!=='gh')return;if($('setm').classList.contains('hidden')){await loadGh();drawGh()}ghTick()},ghBusy()?2500:8000)}
 async function loadGh(){try{GH=await api('/api/github')}catch(e){GH={connected:false}}}
 function pipeStrip(){
-  const lr=repos.find(r=>r.name===GH?.repo)?.last_run||repos.find(r=>r.name===repo)?.last_run;
-  const rv=(GH?.reviews||[])[0],me=(GH?.main_events||[])[0],c=GH?.connected;
-  const box=(tg,nm,st,live)=>`<div class="pb ${live?'live':c?'':'dim'}"><div class="tg">${tg}</div><div class="nm">${nm}</div><div class="st">${st}</div></div>`,ar=`<div class="pa">${ico('chev')}</div>`;
-  const pill=r=>r?`<span class="pill ${r.state==='success'?'ok':r.state==='failure'?'bad':'info'}">${r.state==='success'?'passed':r.state==='failure'?'issues found':r.state}</span> PR #${r.pr}`:'waiting for a pull request';
-  return `<div class="pipe">${box('Antares','Periodic / existing code review',lr?`${lr.files} files ranked · ${lr.findings} verified<br>${esc(lr.cwe)}`:'run a scan on the Exposure scan tab',!!lr)}${ar}
-   ${box('CodeGuard','Code editing',`${RULES.length} rules in this customer's pack<br>${c?'<i>delivered to the developers\' AI assistants</i>':''}`,!!RULES.length)}${ar}
-   ${box('Git','Push · pull request',c?esc(GH.slug):'connect a repository',c)}${ar}
-   ${GH?.connected&&GH.pr_review===false?`<div class="pb dim"><div class="tg">CodeGuard</div><div class="nm">Change evaluation</div><div class="st">skipped for this customer</div></div>`:box('CodeGuard','Change evaluation',pill(rv),!!rv)}${ar}
-   ${box('Git','Merge to main',c?`branch <b>${esc(GH.branch)}</b> @ ${esc(GH.main_sha)}`:'—',c)}${ar}
-   ${box('Antares + Foundry','Existing code review',me?`main @ ${esc(me.sha)} · ${ago(me.time)}<br>${me.scans.map(x=>esc(x.cwe)).join(', ')||'starting…'}${(GH.queue||[]).length?` · next: ${esc(GH.queue.join(', '))}`:''}`:GH?.empty?'waiting for the first commit':'runs when main changes',!!me)}</div>
-   <div class="ploop">Fix the code from the review comments (one-click suggestions) → push → re-reviewed automatically · confirmed findings become new rules</div>`;
+  const g=GH||{},c=g.connected,scans=g.scans||[],rv=(g.reviews||[])[0],fx=(g.fixes||[])[0];
+  const total=g.total_findings??0,busy=!!(g.scan_job||(g.queue||[]).length);
+  const lbl={run:'Running',done:'Done',idle:'Waiting',skip:'Skipped'};
+  const box=(st,tg,nm,txt)=>`<div class="pb ${st==='skip'?'dim':st}"><span class="sc">${lbl[st]}</span><div class="tg">${tg}</div><div class="nm">${nm}</div><div class="st">${txt}</div></div>`,ar=`<div class="pa">${ico('chev')}</div>`;
+  const scanTxt=g.scan_job?`scanning ${esc(g.scan_job.cwe)}${(g.queue||[]).length?` · next ${esc(g.queue.join(', '))}`:''}<br>${esc(g.scan_job.step||'')}`:
+    (g.queue||[]).length?`queued: ${esc(g.queue.join(', '))}`:scans.length?`${scans.length} advisories · <b>${total}</b> confirmed findings<br>${scans.map(x=>esc(x.cwe)).join(', ')}`:'runs when main changes';
+  const scanSt=busy?'run':scans.length?'done':'idle';
+  const fixSt=g.fixing?'run':fx&&!fx.error&&fx.files.length?'done':'idle';
+  const fixTxt=g.fixing?`${esc(g.fixing.step)}`:fx?(fx.error?`last fix failed: ${esc(fx.error)}`:`${fx.files.length} file(s) fixed · ${ago(fx.time)}`):`CodeGuard + learned rules<br>${g.core_rules||0} core · ${scans.length?'0':'—'} new learned`;
+  const after=fx&&fx.before!=null&&!busy&&scans.length&&scans.every(x=>x.finished>fx.time);
+  const pr=g.pr_review===false?`<div class="pb dim"><span class="sc">Skipped</span><div class="tg">CodeGuard</div><div class="nm">Change evaluation</div><div class="st">skipped for this customer</div></div>`:
+    box(rv?(rv.state==='pending'?'run':'done'):'idle','CodeGuard','Change evaluation',rv?`PR #${rv.pr} · ${rv.state==='success'?'passed':rv.state==='failure'?'issues found':esc(rv.state)}`:'waiting for a pull request');
+  return `<div class="pipe">${c?box(scanSt,'Antares','Periodic / existing code review',scanTxt):box('idle','Antares','Periodic / existing code review','connect a repository in Settings')}${ar}
+   ${box(fixSt,'CodeGuard','Code modification / editing',fixTxt)}${ar}
+   ${box(!c?'idle':g.polling?'run':'done','Git','Push · pull request',c?(g.polling?'checking GitHub…':esc(g.slug)):'connect a repository')}${ar}
+   ${pr}${ar}
+   ${box(!c?'idle':'done','Git','Merge to main',c?`branch <b>${esc(g.branch)}</b> @ ${esc(g.main_sha)}`:'—')}${ar}
+   ${box(busy?'run':after?'done':scans.length&&!fx?'done':'idle','Antares + Foundry','Existing code review',after?`after the fix: <b>${total}</b> findings (was ${fx.before})`:busy?(fx?'re-checking main after the fix…':scanTxt):scans.length?`${total} findings on main`:'runs when main changes')}</div>
+   <div class="ploop">Fix the code from the security results → push → merge to main → re-checked automatically · confirmed findings become new rules</div>`;
 }
 function drawGh(){
   if(tab!=='gh')return;
@@ -450,16 +464,16 @@ function drawGh(){
      ${(cur.findings||[]).map(f=>`<div class="card" style="padding:10px 12px;gap:6px"><div>${sev(f)} <b>${esc(f.cwe)}</b> ${esc(f.title)}</div><div class="lbl">${esc(f.file)}:${f.line}</div><pre class="q" style="max-height:70px">${esc(f.quote)}</pre><div class="lbl">${esc(f.why)}</div>${f.fix?`<div class="lbl" style="color:var(--ink)">Suggested fix (posted as a one-click suggestion on the PR):</div><pre class="q" style="max-height:90px">${esc(f.fix)}</pre>`:''}</div>`).join('')||'<div class="lbl">No issues in this change.</div>'}`):'<div class="empty">Open a pull request on the repository.<br>It is picked up within a minute.</div>';
   $('pane').innerHTML=head+`<div id="pipe">${pipeStrip()}</div>
    <div class="bar2"><span class="lbl">Connected: <b style="color:var(--ink)">${esc(GH.slug)}</b> · branch ${esc(GH.branch)} · token ${esc(GH.token_hint)} · checked ${ago(GH.last_poll)}${GH.last_error?` · <span style="color:#dc2626">${esc(GH.last_error)}</span>`:''}</span><span style="flex:1"></span>
-    <button class="btn sec sm" id="ghsync">${ico('play')}Check now</button><button class="btn sec sm" id="ghfix">${ico('shield')}Fix code from findings</button><button class="btn sec sm" id="ghoff">Disconnect</button></div>
+    <button class="btn sec sm" id="ghsync">${ico('play')}Check now</button><button class="btn sec sm" id="ghfix" ${GH.fixing?'disabled':''}>${ico('shield')}Fix code from findings</button><button class="btn sec sm" id="ghoff">Disconnect</button></div>
    <div style="display:grid;grid-template-columns:minmax(300px,1fr) minmax(320px,1.3fr);gap:14px;flex:1;min-height:0">
     <div class="card scroll"><table class="rv"><tr><th>Pull request</th><th>CodeGuard</th><th>Findings</th><th>When</th></tr>${rows||`<tr><td colspan="4" class="lbl">${GH.pr_review===false?'Pull request review is off for this customer (Settings).':'No pull requests reviewed yet.'}</td></tr>`}</table></div>
     <div class="card scroll"><div class="cbody" style="gap:8px">${det}</div></div></div>`;
   document.querySelectorAll('.rv tr.r').forEach(t=>t.onclick=()=>{GHSEL=t.dataset.k;drawGh()});
-  $('ghsync').onclick=async()=>{await api('/api/github/sync',{method:'POST'});setStatus('Checking GitHub','looking for new pull requests and commits',true);setTimeout(async()=>{await loadGh();drawGh()},6000)};
+  $('ghsync').onclick=async()=>{GH.polling=true;drawGh();ghTick();await api('/api/github/sync',{method:'POST'});setStatus('Checking GitHub','looking for new pull requests and commits',true)};
   if($('ghinst'))$('ghinst').onclick=async()=>{const b=$('ghinst');b.disabled=true;try{const r=await api('/api/github/install-rules',{method:'POST'});setStatus('Rules PR opened',r.rules+' rules · PR #'+r.number,true);window.open(r.url,'_blank','noopener')}catch(e){setStatus('Could not open the PR',e.message,false)}b.disabled=false};
   $('ghoff').onclick=openSettings;$('ghoff').textContent='Settings';
   if($('ghseed'))$('ghseed').onclick=async()=>{const b=$('ghseed');b.disabled=true;setStatus('Pushing demo code','committing to '+GH.branch,true);try{const r=await api('/api/github/seed',{method:'POST'});setStatus('Demo code pushed',r.files.length+' files to '+r.branch+'. The scans start within a minute.',true)}catch(e){setStatus('Could not push',e.message,false)}b.disabled=false};
-  $('ghfix').onclick=async()=>{if(!confirm('Rewrite the files that have confirmed findings, using the CodeGuard + learned rules, and commit the fixes directly to '+GH.branch+'? (No pull request, so no PR review.)'))return;const b=$('ghfix');b.disabled=true;setStatus('Fixing code','this takes about a minute per file',true);try{const r=await api('/api/github/fix',{method:'POST'});setStatus('Fixes committed',r.fixed.length+' file(s); main moved, so the re-scan starts within a minute'+(r.skipped.length?' ('+r.skipped.length+' skipped)':''),true);await loadGh();drawGh()}catch(e){setStatus('Could not fix',e.message,false)}b.disabled=false};
+  $('ghfix').onclick=async()=>{if(!confirm('Rewrite the files that have confirmed findings, using the CodeGuard + learned rules, and commit the fixes directly to '+GH.branch+'? (No pull request, so no PR review.)'))return;const b=$('ghfix');b.disabled=true;try{await api('/api/github/fix',{method:'POST'});GH.fixing={step:'starting',started:Date.now()/1000};drawGh();ghTick();setStatus('Fixing code','rewriting the affected files; main will move and re-scan automatically',true)}catch(e){setStatus('Could not fix',e.message,false)}b.disabled=false};
 }
 
 /* ---------- portfolio ---------- */
