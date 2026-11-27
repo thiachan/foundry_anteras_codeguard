@@ -473,7 +473,7 @@ def combined_run(tenant: str, repo: str) -> dict | None:
     order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     units = [u for u in (r["antares"].get("units") for r in runs) if u]
     return {"id": "combined", "tenant": tenant, "repo": repo, "multi": True, "cwes": sorted(latest),
-            "cwe": f"{len(latest)} advisories: " + ", ".join(sorted(latest)),
+            "cwe": f"{len(latest)} advisories",
             "started": min(r["started"] for r in runs), "finished": max(r["finished"] for r in runs),
             "antares": {"files": sorted(files.values(), key=lambda f: -f["votes"]),
                         "seconds": round(sum(r["antares"].get("seconds") or 0 for r in runs), 1),
@@ -490,7 +490,20 @@ SCENARIOS = {   # weakness classes where assistants really do err (see docs/PREV
 }
 
 
-def _load_finding(tenant: str, run_id: str, idx: int) -> tuple[dict, dict]:
+def _load_finding(tenant: str, run_id: str, idx: int, repo: str | None = None,
+                  ident: tuple | None = None) -> tuple[dict, dict]:
+    """Find the finding a proof should be built from. run_id 'combined' = the merged view of a Scan-all."""
+    if run_id == "combined":
+        if not repo or not NAME_RE.match(repo):
+            raise ValueError("repository required")
+        run = combined_run(tenant, repo)                 # tenant-scoped keys: no cross-tenant read
+        fs = (run or {}).get("findings", [])
+        hit = next((f for f in fs if ident and (f["file"], f["line"], f["class"]) == ident), None)
+        if hit is None and 0 <= idx < len(fs):
+            hit = fs[idx]
+        if hit is None:
+            raise ValueError("finding not found (the scan results changed; reload and pick it again)")
+        return run, hit
     if not re.fullmatch(r"[0-9a-f]{8}", run_id or ""):
         raise ValueError("bad run id")
     run = store.get(f"tenants/{tenant}/runs/{run_id}.json")      # tenant-scoped key: no cross-tenant read
@@ -499,12 +512,13 @@ def _load_finding(tenant: str, run_id: str, idx: int) -> tuple[dict, dict]:
     return run, run["findings"][idx]
 
 
-def start_proof(tenant: str, cwe: str, assistant: str, run_id: str | None = None, finding_idx: int | None = None) -> dict:
+def start_proof(tenant: str, cwe: str, assistant: str, run_id: str | None = None, finding_idx: int | None = None,
+                repo: str | None = None, ident: tuple | None = None) -> dict:
     if assistant not in ASSISTANTS:
         raise ValueError("unknown assistant model")
     source = None
     if run_id is not None:
-        run, f = _load_finding(tenant, run_id, int(finding_idx or 0))
+        run, f = _load_finding(tenant, run_id, int(finding_idx or 0), repo, ident)
         cwe = f["class"]
         source = {"run_id": run_id, "repo": run.get("repo"), "finding_idx": int(finding_idx or 0),
                   "finding": {k: f.get(k) for k in ("file", "line", "class", "severity", "verdict", "title", "evidence")}}

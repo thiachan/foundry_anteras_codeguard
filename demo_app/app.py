@@ -89,6 +89,10 @@ class Proof(BaseModel):
     assistant: str = "global.anthropic.claude-sonnet-4-6"
     run_id: str | None = None
     finding_idx: int | None = None
+    repo: str | None = None
+    file: str | None = None
+    line: int | None = None
+    fclass: str | None = None
 
 
 @app.post("/api/login")
@@ -197,7 +201,8 @@ def scan_all(body: ScanAll, tenant: str | None = None, s: dict = Depends(me)):
 @app.post("/api/proof")
 def proof(body: Proof, tenant: str | None = None, s: dict = Depends(me)):
     try:
-        return svc.start_proof(scope(s, tenant), body.cwe, body.assistant, body.run_id, body.finding_idx)
+        return svc.start_proof(scope(s, tenant), body.cwe, body.assistant, body.run_id, body.finding_idx, body.repo,
+                               (body.file, body.line, body.fclass) if body.file else None)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except RuntimeError as e:

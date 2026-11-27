@@ -433,7 +433,7 @@ function renderProof(){
    <button class="btn go" id="pgo">${ico('beaker')}Run proof</button><span class="lbl" id="pnote"></span></div>
    <div class="say" style="margin:0"><b>Say this</b>Pick one of <em>this customer's confirmed findings</em>. Foundry turns it into a fresh, ordinary feature request in the same weakness class, then sends it to an AI coding assistant <em>three ways</em>: no rules, generic CodeGuard rules, and the rules <em>learned from real findings</em> (including this customer's pack). Every result is judged <em>blind</em>. If the rules work, the right-hand column drops to zero. <em>The test code is newly generated, not the scanned repo. Small sample: it shows the mechanism, not a statistical claim.</em></div>
    <div id="pout" style="flex:1;min-height:0;display:flex;flex-direction:column;gap:12px"></div>`;
-  $('pgo').onclick=async()=>{try{const j=await api('/api/proof',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...($('pcwe').value.startsWith('f:')?{run_id:SCAN.id,finding_idx:+$('pcwe').value.slice(2)}:{cwe:$('pcwe').value}),assistant:$('pas').value})});watch(j.id,'proof')}catch(e){setStatus('Not started',e.message,false)}};
+  $('pgo').onclick=async()=>{try{const j=await api('/api/proof',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...($('pcwe').value.startsWith('f:')?(()=>{const i=+$('pcwe').value.slice(2),f=(SCAN.findings||[])[i]||{};return {run_id:SCAN.id,finding_idx:i,repo,file:f.file,line:f.line,fclass:f.class}})():{cwe:$('pcwe').value}),assistant:$('pas').value})});watch(j.id,'proof')}catch(e){setStatus('Not started',e.message,false)}};
   drawProof();
 }
 function drawProof(){const el=$('pout');if(!el)return;const P=PROOF;
