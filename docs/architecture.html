@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body>
+<title>Managed Code Security Architecture</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: one reading column of three figures (platform, one scan, the GitHub loop), then roles, security, limits.
+   Colour encodes what kind of thing a box is: edge, compute, AWS managed, storage, external, Foundry role. */
+:root{
+  --bg:#f4f7fa; --surface:#ffffff; --fg:#13202d; --muted:#586878; --line:#cbd5e0;
+  --edge:#475569; --edge-bg:#e8edf3;
+  --comp:#0a79ad; --comp-bg:#e1f1f9; --comp-bg2:#cfe8f5;
+  --aws:#a85a05; --aws-bg:#fdf0dd;
+  --store:#2b7a45; --store-bg:#e3f3e8;
+  --ext:#5847b0; --ext-bg:#ebe8f8;
+  --fnd:#00776a; --fnd-bg:#dcf2ee;
+  --warn:#b3261e; --ok:#2b7a45;
+  --font:'Inter',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0d131a; --surface:#141c26; --fg:#e5ebf2; --muted:#93a3b4; --line:#2b3746;
+  --edge:#a6b4c4; --edge-bg:#1c2631;
+  --comp:#5cc6f2; --comp-bg:#10303f; --comp-bg2:#15405a;
+  --aws:#f0a559; --aws-bg:#38290f;
+  --store:#70d08f; --store-bg:#14301e;
+  --ext:#aa9df2; --ext-bg:#25214a;
+  --fnd:#5fd8c4; --fnd-bg:#0e2f2b;
+  --warn:#ff8f87; --ok:#70d08f; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0d131a; --surface:#141c26; --fg:#e5ebf2; --muted:#93a3b4; --line:#2b3746;
+  --edge:#a6b4c4; --edge-bg:#1c2631;
+  --comp:#5cc6f2; --comp-bg:#10303f; --comp-bg2:#15405a;
+  --aws:#f0a559; --aws-bg:#38290f;
+  --store:#70d08f; --store-bg:#14301e;
+  --ext:#aa9df2; --ext-bg:#25214a;
+  --fnd:#5fd8c4; --fnd-bg:#0e2f2b;
+  --warn:#ff8f87; --ok:#70d08f; color-scheme:dark}
+
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:var(--font);font-size:15px;line-height:1.55;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 56px}
+main{max-width:1240px;margin:0 auto;display:flex;flex-direction:column;gap:36px}
+h1{font-size:1.7rem;line-height:1.2;letter-spacing:-.4px;text-wrap:balance}
+h2{font-size:1.15rem;letter-spacing:-.2px;text-wrap:balance}
+.lede{color:var(--muted);max-width:75ch;margin-top:8px}
+section{display:flex;flex-direction:column;gap:12px}
+figure{margin:0;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.scroll{overflow-x:auto}
+figcaption{color:var(--muted);font-size:.86rem;max-width:90ch}
+svg{display:block;width:100%;height:auto;min-width:960px;font-family:var(--font)}
+.key{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:8px 24px;list-style:none;padding:0;font-size:.86rem}
+.key li{display:flex;gap:10px;min-width:0}
+.key b{flex:none;width:22px;height:22px;border-radius:50%;background:var(--fg);color:var(--bg);display:grid;place-items:center;font-size:.72rem}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:.78rem;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:14px;height:14px;border-radius:4px;border:1.5px solid}
+/* svg parts */
+.zone{fill:none;stroke:var(--muted);stroke-width:1.4;stroke-dasharray:6 5}
+.b{stroke-width:1.5}
+.b-edge{fill:var(--edge-bg);stroke:var(--edge)}
+.b-comp{fill:var(--comp-bg);stroke:var(--comp)}
+.b-comp2{fill:var(--comp-bg2);stroke:var(--comp)}
+.b-aws{fill:var(--aws-bg);stroke:var(--aws)}
+.b-store{fill:var(--store-bg);stroke:var(--store)}
+.b-ext{fill:var(--ext-bg);stroke:var(--ext)}
+.b-fnd{fill:var(--fnd-bg);stroke:var(--fnd)}
+.b-none{fill:none;stroke:var(--muted);stroke-dasharray:5 4}
+.chip{fill:var(--surface);stroke:var(--comp);stroke-width:1}
+.t{fill:var(--fg);font-size:12.5px}
+.th{fill:var(--fg);font-size:13.5px;font-weight:650}
+.ts{fill:var(--muted);font-size:11.5px}
+.ar{fill:none;stroke:var(--fg);stroke-width:1.6}
+.ar-d{fill:none;stroke:var(--muted);stroke-width:1.4;stroke-dasharray:4 4}
+.mk{fill:var(--fg)}
+.nb{fill:var(--fg)}
+.nt{fill:var(--bg);font-size:11px;font-weight:700;text-anchor:middle}
+/* tables */
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
+.card h3{font-size:.95rem;margin-bottom:8px}
+.grid2 .wide{grid-column:1/-1}
+table{border-collapse:collapse;width:100%;font-size:.85rem}
+th{text-align:left;font-size:.7rem;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child{font-weight:600}
+.pill{display:inline-block;font-size:.68rem;font-weight:700;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.p-run{background:var(--fnd-bg);color:var(--fnd)}.p-merge{background:var(--comp-bg);color:var(--comp)}
+.p-no{background:var(--edge-bg);color:var(--muted)}.p-out{background:var(--ext-bg);color:var(--ext)}
+ul.plain{padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:.88rem}
+pre{font-family:var(--mono);font-size:.78rem;line-height:1.6;overflow-x:auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;color:var(--fg)}
+code{font-family:var(--mono);font-size:.82em}
+@media (max-width:640px){h1{font-size:1.4rem}}
+</style>
+
+<main>
+<header>
+  <h1>Managed Code Security Architecture</h1>
+  <p class="lede">What runs where in the demo platform on AWS Mumbai: one virtual machine hosts the portal and the Foundry roles, while Antares, the Claude models and the data sit in managed services. The figures follow one request, one scan, and the GitHub loop that fixes and re-checks a repository.</p>
+</header>
+
+<section>
+<h2>1. The platform</h2>
+<figure>
+<div class="legend">
+  <span><i style="background:var(--edge-bg);border-color:var(--edge)"></i>people and edge</span>
+  <span><i style="background:var(--comp-bg);border-color:var(--comp)"></i>runs on the VM</span>
+  <span><i style="background:var(--fnd-bg);border-color:var(--fnd)"></i>Foundry roles</span>
+  <span><i style="background:var(--aws-bg);border-color:var(--aws)"></i>AWS managed service</span>
+  <span><i style="background:var(--store-bg);border-color:var(--store)"></i>storage</span>
+  <span><i style="background:var(--ext-bg);border-color:var(--ext)"></i>outside AWS</span>
+</div>
+<div class="scroll">
+<svg viewBox="0 0 1220 770" role="img" aria-label="Browsers reach a Caddy and FastAPI portal on one EC2 host over HTTPS. The portal starts a child process per scan that calls the Antares SageMaker endpoint and Claude on Bedrock, stores results in S3, and polls GitHub outbound.">
+<defs>
+  <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker>
+</defs>
+
+<!-- people and edge -->
+<rect class="b b-edge" x="16" y="60" width="184" height="150" rx="12"/>
+<text class="th" x="30" y="82">People</text>
+<rect class="chip" x="28" y="94" width="160" height="46" rx="8" style="stroke:var(--edge)"/>
+<text class="t" x="40" y="113">MSSP operator</text><text class="ts" x="40" y="129">all customers</text>
+<rect class="chip" x="28" y="150" width="160" height="46" rx="8" style="stroke:var(--edge)"/>
+<text class="t" x="40" y="169">Managed customer</text><text class="ts" x="40" y="185">own repositories only</text>
+
+<rect class="b b-edge" x="16" y="232" width="184" height="72" rx="12"/>
+<text class="th" x="30" y="254">Cloudflare DNS</text>
+<text class="ts" x="30" y="271">foundry.ciscolivelab.com</text>
+<text class="ts" x="30" y="287">A record, DNS only</text>
+<path class="ar-d" d="M108 210V232" marker-end="url(#a)"/>
+
+<rect class="b b-ext" x="16" y="330" width="184" height="172" rx="12"/>
+<text class="th" x="30" y="352">GitHub</text>
+<text class="ts" x="30" y="370">public or private repository</text>
+<text class="ts" x="30" y="386">pull requests, commits</text>
+<text class="ts" x="30" y="402">statuses, file contents</text>
+<text class="t" x="30" y="432" style="font-weight:600">No inbound calls:</text>
+<text class="ts" x="30" y="449">the host polls GitHub and</text>
+<text class="ts" x="30" y="465">posts back over HTTPS</text>
+
+<!-- AWS zone -->
+<rect class="zone" x="236" y="24" width="700" height="738" rx="16"/>
+<text class="th" x="254" y="48" style="fill:var(--muted)">AWS account · ap-south-1 (Mumbai)</text>
+
+<!-- EC2 -->
+<rect class="b b-comp" x="262" y="66" width="398" height="640" rx="14"/>
+<text class="th" x="280" y="90">EC2 host · t3.large · Elastic IP</text>
+<text class="ts" x="280" y="106">Security group: 443 from 2 allowed IPs · 80 closed · no SSH</text>
+
+<rect class="b b-comp2" x="280" y="124" width="362" height="44" rx="9"/>
+<text class="t" x="294" y="143" style="font-weight:600">Caddy · HTTPS, Let's Encrypt</text>
+<text class="ts" x="294" y="159">certificate copy kept in S3</text>
+
+<path class="ar" d="M461 168V196" marker-end="url(#a)"/>
+
+<rect class="b b-comp2" x="280" y="196" width="362" height="214" rx="9"/>
+<text class="th" x="294" y="217">Portal · uvicorn FastAPI</text>
+<text class="ts" x="294" y="232">systemd service on 127.0.0.1:8000, one process</text>
+<g>
+  <rect class="chip" x="294" y="244" width="162" height="46" rx="7"/><text class="t" x="304" y="262">Sign-in, tenant scope</text><text class="ts" x="304" y="278">PBKDF2 · signed cookie</text>
+  <rect class="chip" x="466" y="244" width="162" height="46" rx="7"/><text class="t" x="476" y="262">Add repository</text><text class="ts" x="476" y="278">sample · Git · ZIP · PAT</text>
+  <rect class="chip" x="294" y="298" width="162" height="46" rx="7"/><text class="t" x="304" y="316">Job runner</text><text class="ts" x="304" y="332">scan · scan all · proof</text>
+  <rect class="chip" x="466" y="298" width="162" height="46" rx="7"/><text class="t" x="476" y="316">Poller + scheduler</text><text class="ts" x="476" y="332">GitHub check every 45 s</text>
+  <rect class="chip" x="294" y="352" width="162" height="46" rx="7"/><text class="t" x="304" y="370">Fixer</text><text class="ts" x="304" y="386">rewrite file, push to main</text>
+  <rect class="chip" x="466" y="352" width="162" height="46" rx="7"/><text class="t" x="476" y="370">PR reviewer</text><text class="ts" x="476" y="386">comments on the diff</text>
+</g>
+
+<path class="ar" d="M461 410V438" marker-end="url(#a)"/>
+
+<rect class="b b-comp2" x="280" y="438" width="362" height="252" rx="9"/>
+<text class="th" x="294" y="459">Child process, one per scan</text>
+<text class="ts" x="294" y="474"><tspan style="font-family:var(--mono)">python -m foundry_poc.cli</tspan></text>
+<rect class="b b-fnd" x="294" y="490" width="334" height="68" rx="8"/>
+<text class="th" x="306" y="510">Foundry roles</text>
+<text class="ts" x="306" y="527">Orchestrator · Indexer · Detector</text>
+<text class="ts" x="306" y="543">Triager + evidence gate · Reporter</text>
+<rect class="chip" x="294" y="568" width="334" height="50" rx="8"/>
+<text class="t" x="306" y="587" style="font-weight:600">Antares client + local relay</text>
+<text class="ts" x="306" y="604">127.0.0.1:8080 · 5 samples per advisory</text>
+<rect class="chip" x="294" y="628" width="334" height="48" rx="8"/>
+<text class="t" x="306" y="647" style="font-weight:600">Synthesizer</text>
+<text class="ts" x="306" y="663">turns a rule gap into a CodeGuard rule</text>
+
+<!-- managed services -->
+<rect class="b b-aws" x="710" y="100" width="210" height="130" rx="12"/>
+<text class="th" x="724" y="122">Amazon Bedrock</text>
+<text class="t" x="724" y="144">Claude Opus 5.5</text>
+<text class="ts" x="724" y="159">Foundry, fixer, PR reviewer</text>
+<text class="t" x="724" y="181">Sonnet 4.6 · Haiku 4.5 / 5.5</text>
+<text class="ts" x="724" y="196">proof assistants, task writer</text>
+<text class="ts" x="724" y="214">on-demand, no servers to run</text>
+
+<rect class="b b-aws" x="710" y="290" width="210" height="140" rx="12"/>
+<text class="th" x="724" y="312">SageMaker endpoint</text>
+<text class="t" x="724" y="334">ml.g6.2xlarge GPU</text>
+<text class="t" x="724" y="352">AWS LMI container (vLLM)</text>
+<text class="t" x="724" y="370">Antares-1B model</text>
+<text class="ts" x="724" y="392">the only container in the platform,</text>
+<text class="ts" x="724" y="407">managed by SageMaker</text>
+
+<rect class="b b-store" x="710" y="480" width="210" height="200" rx="12"/>
+<text class="th" x="724" y="502">S3 bucket</text>
+<text class="t" x="724" y="525" style="font-family:var(--mono);font-size:11.5px">tenants/&lt;id&gt;/</text>
+<text class="ts" x="724" y="542">runs · proofs · rules · reviews</text>
+<text class="ts" x="724" y="558">repos · github/&lt;repo&gt; (PAT)</text>
+<text class="t" x="724" y="582" style="font-family:var(--mono);font-size:11.5px">config/users.json</text>
+<text class="t" x="724" y="604" style="font-family:var(--mono);font-size:11.5px">caddy/</text><text class="ts" x="776" y="604">certificate backup</text>
+<text class="ts" x="724" y="626">model weights, app bundle</text>
+<text class="ts" x="724" y="642">encrypted, versioned</text>
+
+<text class="ts" x="254" y="740">IAM instance role: Bedrock invoke · SageMaker invoke (this endpoint) · S3 (this bucket) · nothing wider</text>
+
+<!-- flows -->
+<path class="ar" d="M200 146H280" marker-end="url(#a)"/>
+<path class="ar" d="M200 372H280" marker-start="url(#a)" marker-end="url(#a)"/>
+<path class="ar" d="M642 222H652V130H710" marker-end="url(#a)"/>
+<path class="ar" d="M626 524H672V195H710" marker-end="url(#a)"/>
+<path class="ar" d="M628 593H692V360H710" marker-end="url(#a)"/>
+<path class="ar" d="M628 652H710" marker-end="url(#a)"/>
+<path class="ar-d" d="M815 480V430" marker-end="url(#a)"/>
+<text class="ts" x="823" y="462">weights</text>
+
+<g><circle class="nb" cx="232" cy="146" r="10"/><text class="nt" x="232" y="150">1</text></g>
+<g><circle class="nb" cx="474" cy="182" r="10"/><text class="nt" x="474" y="186">2</text></g>
+<g><circle class="nb" cx="475" cy="424" r="10"/><text class="nt" x="475" y="428">3</text></g>
+<g><circle class="nb" cx="692" cy="480" r="10"/><text class="nt" x="692" y="484">4</text></g>
+<g><circle class="nb" cx="672" cy="300" r="10"/><text class="nt" x="672" y="304">5</text></g>
+<g><circle class="nb" cx="669" cy="652" r="10"/><text class="nt" x="669" y="656">6</text></g>
+<g><circle class="nb" cx="232" cy="372" r="10"/><text class="nt" x="232" y="376">7</text></g>
+<g><circle class="nb" cx="684" cy="130" r="10"/><text class="nt" x="684" y="134">8</text></g>
+</svg>
+</div>
+<ol class="key">
+  <li><b>1</b><span>Browser to Caddy over HTTPS 443. Cloudflare resolves the name to the Elastic IP, and only two source IPs get through the security group.</span></li>
+  <li><b>2</b><span>Caddy hands the request to the portal on the VM's local port 8000.</span></li>
+  <li><b>3</b><span>For each scan the portal starts a child process, so a scan cannot block the web server. The proof's blind judge runs the same way.</span></li>
+  <li><b>4</b><span>The Antares client sends 5 samples to the SageMaker endpoint. A local relay translates the request format the endpoint expects.</span></li>
+  <li><b>5</b><span>Foundry's detector and triager call Opus 5.5 on Bedrock through the instance role.</span></li>
+  <li><b>6</b><span>Run results, proofs and rules go to S3. The portal reads and writes tenant data there too, so nothing is lost when the VM is replaced.</span></li>
+  <li><b>7</b><span>Outbound HTTPS to GitHub: clone, poll pull requests and the default branch, post review comments and statuses, push fixes. Nothing from GitHub reaches the host.</span></li>
+  <li><b>8</b><span>The fixer, PR reviewer, and the proof's assistants and task writer also call Bedrock.</span></li>
+</ol>
+<figcaption>The Foundry roles are Python modules, not services: each scan runs them as one short-lived child process on the same VM. Containers appear only where AWS hosts Antares.</figcaption>
+</figure>
+</section>
+
+<section>
+<h2>2. Inside one scan</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 440" role="img" aria-label="One scan: a request names an advisory, Antares ranks files, the scope is narrowed, then the Foundry indexer, detector, triager with evidence gate and reporter run under the orchestrator. Findings with no covering rule go to the synthesizer, which writes a rule into the customer's rule pack.">
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker></defs>
+
+<!-- orchestrator bar -->
+<rect class="b b-fnd" x="512" y="20" width="632" height="56" rx="10"/>
+<text class="th" x="528" y="41">Orchestrator, with Coverage-Guide merged in</text>
+<text class="ts" x="528" y="60">token budget with a hard cap · stop on low coverage and yield · fingerprint dedup (SQLite) · provenance log</text>
+<path class="ar-d" d="M582 76V112M746 76V112M910 76V112M1074 76V112"/>
+
+<!-- main flow -->
+<rect class="b b-edge" x="20" y="112" width="140" height="94" rx="10"/>
+<text class="th" x="32" y="134">Request</text><text class="t" x="32" y="154">one advisory (CWE)</text><text class="ts" x="32" y="172">repo from GitHub,</text><text class="ts" x="32" y="187">ZIP or sample</text>
+
+<rect class="b b-aws" x="184" y="112" width="140" height="94" rx="10"/>
+<text class="th" x="196" y="134">Antares × 5</text><text class="t" x="196" y="154">ranks files by votes</text><text class="ts" x="196" y="172">SageMaker, 18–64 s</text><text class="ts" x="196" y="187">top 8 files</text>
+
+<rect class="b b-comp" x="348" y="112" width="140" height="94" rx="10"/>
+<text class="th" x="360" y="134">Scope</text><text class="t" x="360" y="154">shortlist, then its</text><text class="t" x="360" y="170">directory</text><text class="ts" x="360" y="187">flat repo: all units</text>
+
+<rect class="b b-fnd" x="512" y="112" width="140" height="94" rx="10"/>
+<text class="th" x="524" y="134">Indexer</text><text class="t" x="524" y="154">functions as units</text><text class="ts" x="524" y="172">Python ast, no model,</text><text class="ts" x="524" y="187">Python code only</text>
+
+<rect class="b b-fnd" x="676" y="112" width="140" height="94" rx="10"/>
+<text class="th" x="688" y="134">Detector</text><text class="t" x="688" y="154">rules + exploratory</text><text class="ts" x="688" y="172">Opus 5.5, proposes</text><text class="ts" x="688" y="187">candidates only</text>
+
+<rect class="b b-fnd" x="840" y="112" width="140" height="94" rx="10"/>
+<text class="th" x="852" y="134">Triager + gate</text><text class="t" x="852" y="154">verdict, citations</text><text class="ts" x="852" y="172">quoted line must exist;</text><text class="ts" x="852" y="187">else the claim is dropped</text>
+
+<rect class="b b-fnd" x="1004" y="112" width="140" height="94" rx="10"/>
+<text class="th" x="1016" y="134">Reporter</text><text class="t" x="1016" y="154">fingerprint, severity</text><text class="ts" x="1016" y="172">run result and file</text><text class="ts" x="1016" y="187">snapshots to S3</text>
+
+<path class="ar" d="M160 159H184" marker-end="url(#a2)"/>
+<path class="ar" d="M324 159H348" marker-end="url(#a2)"/>
+<path class="ar" d="M488 159H512" marker-end="url(#a2)"/>
+<path class="ar" d="M652 159H676" marker-end="url(#a2)"/>
+<path class="ar" d="M816 159H840" marker-end="url(#a2)"/>
+<path class="ar" d="M980 159H1004" marker-end="url(#a2)"/>
+
+<!-- rule gap branch -->
+<path class="ar" d="M910 206V262" marker-end="url(#a2)"/>
+<text class="ts" x="918" y="240">no rule covers it</text>
+<rect class="b b-fnd" x="840" y="262" width="140" height="64" rx="10"/>
+<text class="th" x="852" y="284">Rule-gap log</text><text class="ts" x="852" y="302">append-only record</text><text class="ts" x="852" y="316">of what was missed</text>
+<path class="ar" d="M980 294H1004" marker-end="url(#a2)"/>
+<rect class="b b-comp" x="1004" y="262" width="140" height="64" rx="10"/>
+<text class="th" x="1016" y="284">Synthesizer</text><text class="ts" x="1016" y="302">Opus 5.5 writes</text><text class="ts" x="1016" y="316">the new rule</text>
+<path class="ar" d="M1074 326V366" marker-end="url(#a2)"/>
+<rect class="b b-store" x="1004" y="366" width="140" height="64" rx="10"/>
+<text class="th" x="1016" y="388">Rule pack, S3</text><text class="ts" x="1016" y="406">CodeGuard .mdc and</text><text class="ts" x="1016" y="420">Foundry .yaml</text>
+<path class="ar" d="M1004 398H820" marker-end="url(#a2)"/>
+<text class="t" x="520" y="394">Used by the fixer, the PR reviewer, and the</text>
+<text class="t" x="520" y="411">"learned rules" arm of the proof</text>
+
+<!-- not built -->
+<rect class="b b-none" x="20" y="262" width="470" height="168" rx="10"/>
+<text class="th" x="34" y="284" style="fill:var(--muted)">In the spec, not in this platform</text>
+<text class="t" x="34" y="308"><tspan style="font-weight:600">Cartographer</tspan> · no shared threat map, so the triager</text>
+<text class="t" x="34" y="324">works out trust boundaries from the code each time</text>
+<text class="t" x="34" y="348"><tspan style="font-weight:600">Validator</tspan> · no sandbox, so no exploit reproduction;</text>
+<text class="t" x="34" y="364">findings stop at true-positive or needs-review</text>
+<text class="t" x="34" y="388"><tspan style="font-weight:600">Extensions</tspan> · Deep-Tester, Variant-Hunter, Attack-Mapper,</text>
+<text class="t" x="34" y="404">Remediator, Self-Improver: none inside Foundry</text>
+</svg>
+</div>
+<figcaption>Antares narrows the search, Foundry decides. A candidate becomes a finding only when its quoted line resolves in the source; the gate is code, not a model. A 4-advisory run of Meridian took about 2.7 minutes and 43,000 Foundry tokens, and Antares narrowing did not shrink Foundry's work because the repository is a single flat directory.</figcaption>
+</figure>
+</section>
+
+<section>
+<h2>3. The GitHub loop</h2>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 440" role="img" aria-label="A repository loop: an assessment produces a verdict, the fixer commits fixes to the default branch, the poller sees main move and assesses again. A separate pull request path reviews changed lines and comments with suggestions.">
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="mk" d="M0 0L10 5L0 10z"/></marker></defs>
+
+<rect class="b b-none" x="20" y="16" width="540" height="56" rx="10"/>
+<text class="th" x="34" y="38" style="fill:var(--muted)">What starts an assessment</text>
+<text class="t" x="34" y="58">schedule due · main changed · Assess now · Run full cycle</text>
+<path class="ar" d="M105 72V120" marker-end="url(#a3)"/>
+
+<rect class="b b-fnd" x="20" y="120" width="190" height="84" rx="10"/>
+<text class="th" x="34" y="142">Assess</text><text class="t" x="34" y="162">Antares ranks, Foundry</text><text class="t" x="34" y="178">verifies, one scan per CWE</text><text class="ts" x="34" y="195">runs one after another</text>
+
+<rect class="b b-comp" x="250" y="120" width="190" height="84" rx="10"/>
+<text class="th" x="264" y="142">Verdict</text><text class="t" x="264" y="162">confirmed findings with</text><text class="t" x="264" y="178">the quoted vulnerable line</text><text class="ts" x="264" y="195">red, amber or green bar</text>
+
+<rect class="b b-comp" x="480" y="120" width="190" height="84" rx="10"/>
+<text class="th" x="494" y="142">Fix and push</text><text class="t" x="494" y="162">Opus 5.5 + CodeGuard rules</text><text class="t" x="494" y="178">one commit per file</text><text class="ts" x="494" y="195">button, or auto-fix (2 rounds)</text>
+
+<rect class="b b-ext" x="710" y="120" width="190" height="84" rx="10"/>
+<text class="th" x="724" y="142">Main moves</text><text class="t" x="724" y="162">new head on the</text><text class="t" x="724" y="178">default branch</text><text class="ts" x="724" y="195">seen within 45 seconds</text>
+
+<path class="ar" d="M210 162H250" marker-end="url(#a3)"/>
+<path class="ar" d="M440 162H480" marker-end="url(#a3)"/>
+<path class="ar" d="M670 162H710" marker-end="url(#a3)"/>
+<path class="ar" d="M805 204V250H105V204" marker-end="url(#a3)"/>
+<text class="t" x="270" y="272">assess again, shown as "After a fix" in the history</text>
+
+<text class="th" x="20" y="316" style="fill:var(--muted)">Optional per repository: pull request review</text>
+<rect class="b b-ext" x="20" y="332" width="190" height="72" rx="10"/>
+<text class="th" x="34" y="354">Pull request</text><text class="t" x="34" y="374">opened or updated</text><text class="ts" x="34" y="391">found by the poller</text>
+<rect class="b b-comp" x="250" y="332" width="190" height="72" rx="10"/>
+<text class="th" x="264" y="354">PR reviewer</text><text class="t" x="264" y="374">changed lines only</text><text class="ts" x="264" y="391">Opus 5.5 + rules</text>
+<rect class="b b-ext" x="480" y="332" width="190" height="72" rx="10"/>
+<text class="th" x="494" y="354">Comments + status</text><text class="t" x="494" y="374">one-click suggestions</text><text class="ts" x="494" y="391">red or green check</text>
+<rect class="b b-ext" x="710" y="332" width="190" height="72" rx="10"/>
+<text class="th" x="724" y="354">Developer commits</text><text class="t" x="724" y="374">accepts a suggestion</text><text class="ts" x="724" y="391">then it is reviewed again</text>
+<path class="ar" d="M210 368H250" marker-end="url(#a3)"/>
+<path class="ar" d="M440 368H480" marker-end="url(#a3)"/>
+<path class="ar" d="M670 368H710" marker-end="url(#a3)"/>
+<path class="ar-d" d="M805 404V428H105V404" marker-end="url(#a3)"/>
+
+<rect class="b b-none" x="940" y="120" width="240" height="284" rx="10"/>
+<text class="th" x="954" y="142" style="fill:var(--muted)">Why it is built this way</text>
+<text class="t" x="954" y="166">The host cannot receive</text><text class="t" x="954" y="182">GitHub webhooks, because 443</text><text class="t" x="954" y="198">only accepts two IPs. So the</text><text class="t" x="954" y="214">poller asks GitHub instead.</text>
+<text class="t" x="954" y="244">Fixes go straight to the default</text><text class="t" x="954" y="260">branch with no pull request.</text><text class="t" x="954" y="276">Branch protection would refuse</text><text class="t" x="954" y="292">them.</text>
+<text class="t" x="954" y="322">Fixing and verification cover</text><text class="t" x="954" y="338">Python files only. The PR</text><text class="t" x="954" y="354">review works for any language.</text>
+</svg>
+</div>
+<figcaption>The top loop is the product story: find, fix, push, re-check, with the verdict visible at each pass. The pull request path is separate and optional; merging a reviewed pull request is one of the ways main moves.</figcaption>
+</figure>
+</section>
+
+<section>
+<h2>4. Roles, security and data</h2>
+<div class="grid2">
+  <div class="card wide">
+    <h3>Foundry roles: 8 core and 5 extensions</h3>
+    <table>
+      <tr><th>Role</th><th>Here</th><th>Runs as</th></tr>
+      <tr><td>Orchestrator</td><td><span class="pill p-run">built</span></td><td>Python in the child process</td></tr>
+      <tr><td>Coverage-Guide</td><td><span class="pill p-merge">merged</span></td><td>part of the Orchestrator</td></tr>
+      <tr><td>Indexer</td><td><span class="pill p-run">built</span></td><td>Python ast, no model</td></tr>
+      <tr><td>Detector</td><td><span class="pill p-run">built</span></td><td>Opus 5.5, rule sweep + exploratory merged</td></tr>
+      <tr><td>Triager</td><td><span class="pill p-run">built</span></td><td>Opus 5.5 + evidence gate (code)</td></tr>
+      <tr><td>Reporter</td><td><span class="pill p-run">built</span></td><td>Python</td></tr>
+      <tr><td>Cartographer</td><td><span class="pill p-no">not built</span></td><td>no threat map</td></tr>
+      <tr><td>Validator</td><td><span class="pill p-no">not built</span></td><td>no exploit reproduction</td></tr>
+      <tr><td>Deep-Tester, Variant-Hunter, Attack-Mapper</td><td><span class="pill p-no">not built</span></td><td>none</td></tr>
+      <tr><td>Remediator</td><td><span class="pill p-out">outside</span></td><td>the portal's Fixer</td></tr>
+      <tr><td>Self-Improver</td><td><span class="pill p-out">outside</span></td><td>rule-gap log + Synthesizer</td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h3>Security boundaries</h3>
+    <ul class="plain">
+      <li><b>Inbound:</b> only port 443, from two named IPs. Port 80 is closed and there is no SSH. GitHub never calls in.</li>
+      <li><b>Who sees what:</b> the customer comes from a signed, HttpOnly, SameSite cookie, never from a request field. The operator sees every customer. Passwords are salted PBKDF2 hashes.</li>
+      <li><b>Secrets:</b> a GitHub token stays server-side in the customer's S3 prefix, is never sent to the browser, and reaches git through the environment, not the command line.</li>
+      <li><b>AWS access:</b> one instance role limited to Bedrock invoke, this SageMaker endpoint and this bucket.</li>
+      <li><b>Untrusted input:</b> repositories come only from allow-listed hosts, ZIPs are checked for traversal and size, and pull request text reaches a model that has no tools. A finding needs a quoted line that exists.</li>
+      <li><b>Isolation is in the application,</b> inside one shared process. It is not separate infrastructure per customer.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>What is stored in S3</h3>
+<pre>tenants/&lt;id&gt;/
+  repos/&lt;repo&gt;/meta.json      repository record
+  github/&lt;repo&gt;.json          link, token, schedule, history
+  runs/&lt;scan&gt;.json            ranked files, findings, snapshots
+  proofs/&lt;proof&gt;.json         A/B counts, original vs fixed
+  reviews/&lt;repo&gt;/             pull request reviews
+  rules/codeguard|foundry/    learned rules
+config/users.json             accounts, tenants, secret
+caddy/                        certificate backup
+app/foundry-demo-app.tgz      the deployed application
+weights/                      Antares model files</pre>
+  </div>
+  <div class="card">
+    <h3>Limits to state plainly</h3>
+    <ul class="plain">
+      <li>One VM runs the portal, the poller and every scan, one scan at a time. Replacing it stops a scan that is running.</li>
+      <li>Foundry verification and the automatic fix are Python only.</li>
+      <li>No exploit is ever run, so findings are evidence-gated static verification.</li>
+      <li>Results vary a little between runs, so a repeat assessment can add or drop a finding.</li>
+      <li>The 15-minute schedule re-checks the same commit and spends model tokens each time.</li>
+    </ul>
+  </div>
+</div>
+</section>
+</main>
+
+</body></html>
