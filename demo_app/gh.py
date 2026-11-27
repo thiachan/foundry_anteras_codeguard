@@ -126,7 +126,7 @@ def public_view(tenant: str, repo: str | None, svc: Any = None) -> dict:
             "last_poll": c.get("last_poll"), "last_error": c.get("last_error"), "polling": f"{tenant}/{repo}" in _BUSY,
             "every_min": c.get("every_min", 0), "auto_fix": bool(c.get("auto_fix")), "last_assess": c.get("last_assess"),
             "private": bool(c.get("private")), "autofix_left": c.get("autofix_left", 0),
-            "main_events": c.get("main_events", [])[-5:][::-1],
+            "main_events": c.get("main_events", [])[-8:][::-1],
             "reviews": reviews(tenant, repo, limit=15)}
 
 
@@ -394,6 +394,13 @@ def poll_repo(tenant: str, repo: str, svc: Any) -> None:
                 c["rules_pr"] = install_rules(svc.ROOT, tenant, repo)
             except Exception as e:  # noqa: BLE001
                 c["rules_pr"] = {"error": str(e)[:200]}
+        for ev in c.get("main_events", [])[-6:]:          # fill in per-scan results for the history list
+            for sc in ev["scans"]:
+                if "findings" not in sc:
+                    run = store.get(f"tenants/{tenant}/runs/{sc['id']}.json")
+                    if run:
+                        sc["findings"] = sum(1 for f in run.get("findings", []) if f.get("verdict") == "true-positive")
+                        sc["done"] = run.get("finished")
         if c.get("scan_queue"):
             try:
                 cwe = c["scan_queue"][0]
