@@ -348,7 +348,12 @@ def github_fix(repo: str | None = None, tenant: str | None = None, s: dict = Dep
 @app.delete("/api/github")
 def github_disconnect(repo: str | None = None, tenant: str | None = None, s: dict = Depends(me)):
     t = scope(s, tenant)
-    gh.disconnect(t, ghrepo(t, repo))
+    r = ghrepo(t, repo)
+    gh.disconnect(t, r)
+    meta = store.get(svc._meta_key(t, r))
+    if meta:                                    # no token any more: back to a plain Git repo (scan + proof only)
+        meta["source"] = "git"
+        store.put(svc._meta_key(t, r), meta)
     return {"ok": True}
 
 

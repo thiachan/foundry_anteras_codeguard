@@ -169,7 +169,7 @@ footer.bot{display:flex;align-items:center;gap:14px;padding:8px 24px;background:
 :root[data-theme=dark] .btn.sec:hover,:root[data-theme=dark] .menu button:hover,:root[data-theme=dark] .fr[data-i]:hover,:root[data-theme=dark] .fr.hh:hover,:root[data-theme=dark] .rv tr.r:hover{background:#1a2432}
 :root[data-theme=dark] .seg button.on{background:#223049;color:var(--ink)}
 :root[data-theme=dark] .modalbg{background:rgba(0,0,0,.65)}
-.fr.hh{cursor:pointer}.fr.hh:hover{background:var(--alt)}
+.tab.dis{opacity:.4;cursor:not-allowed}.tab.dis:hover{background:none}.fr.hh{cursor:pointer}.fr.hh:hover{background:var(--alt)}
 </style>
 </head>
 <body class="explain">
@@ -212,7 +212,7 @@ footer.bot{display:flex;align-items:center;gap:14px;padding:8px 24px;background:
    <div class="tblock"><div class="tlbl">Managed customer</div><select class="tsel-l hidden" id="tsel" title="Switch managed customer"></select><div class="tname hidden" id="tname"></div></div>
    <div class="ahead"><h2 id="atitle">Repositories</h2><button class="btn go sm" id="addbtn"><svg class="i"><use href="#plus"/></svg>Add</button></div>
    <div class="repos" id="repos"></div>
-   <div class="afoot">Pick a sample, a public Git URL or a ZIP. Foundry verifies Python code today. Limits: 60 MB ZIP, 150 MB repo.</div>
+   <div class="afoot">Samples, public Git and ZIP: Exposure scan and CodeGuard proof. GitHub (PAT): adds Change review (fix &amp; push, schedule). Foundry verifies Python today.</div>
    <div class="envl" id="env"></div>
   </aside>
 
@@ -339,11 +339,14 @@ function drawRepos(){
 }
 
 /* ---------- tabs ---------- */
-document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{tab=b.dataset.t;render()});
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{if(b.classList.contains('dis'))return;tab=b.dataset.t;render()});
 $('explain').onclick=()=>{const on=document.body.classList.toggle('explain');$('explain').classList.toggle('on',on)};
 $('logbtn').onclick=()=>$('drawer').classList.toggle('open');$('xlog').onclick=()=>$('drawer').classList.remove('open');
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('histm').classList.add('hidden');$('drawer').classList.remove('open');$('addm').classList.add('hidden')}});
+const isGh=()=>repos.find(r=>r.name===repo)?.source==='github';
+function updateTabs(){const b=document.querySelector('.tab[data-t=gh]');if(!b)return;const ok=isGh();b.classList.toggle('dis',!ok);b.title=ok?'':'Change review needs a repository added with GitHub (PAT). Samples, ZIP uploads and public Git URLs support the Exposure scan and the CodeGuard proof.'}
 function render(){
+  if(tab==='gh'&&!isGh())tab='scan';updateTabs();
   document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
   clearTimeout(GHT);({scan:renderScan,proof:renderProof,gh:renderGh,port:renderPort,cat:renderCat})[tab]();
 }
