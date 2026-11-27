@@ -350,9 +350,12 @@ def _run_scan(job: dict) -> None:
         doc["rules_published"] = published
         store.put(f"tenants/{t}/runs/{job['id']}.json", doc)
         meta = store.get(_meta_key(t, repo)) or {}
+        shown = doc["findings"]
+        if gh.config(t, repo):          # GitHub repos are assessed per advisory: show the current total across advisories
+            shown = repo_findings(t, repo)
         meta["last_run"] = {"id": job["id"], "cwe": cwe, "finished": time.time(),
-                            "files": len(doc["antares"]["files"]), "findings": len(doc["findings"]),
-                            "critical": sum(1 for f in doc["findings"] if f["severity"] in ("critical", "high"))}
+                            "files": len(doc["antares"]["files"]), "findings": len(shown),
+                            "critical": sum(1 for f in shown if f["severity"] in ("critical", "high"))}
         store.put(_meta_key(t, repo), meta)
         job["finished"] = time.time()
         job["status"] = "done"

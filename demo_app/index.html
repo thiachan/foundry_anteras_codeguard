@@ -91,7 +91,12 @@ body.explain .say{display:block}
 .find{display:flex;flex-direction:column;gap:3px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:all .2s ease;background:#fff;text-align:left;width:100%}
 .find:hover{background:var(--alt);box-shadow:0 4px 14px rgba(0,0,0,.08)}.find .t{font-size:.78rem;font-weight:600;line-height:1.35}.find .m{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:.66rem;color:var(--meta)}
 .list{display:flex;flex-direction:column;gap:7px}
-.pipe{display:flex;align-items:stretch;gap:6px}.pb{flex:1;min-width:0;border:1px solid var(--line);border-radius:12px;background:#fff;padding:9px 10px;display:flex;flex-direction:column;gap:4px}.pb .tg{font-size:.6rem;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#0277bd}.pb .nm{font-size:.8rem;font-weight:700;color:var(--ink);line-height:1.25}.pb .st{font-size:.7rem;color:var(--body);line-height:1.35}.pb{position:relative}.pb.live{border-color:rgba(4,159,217,.45)}.pb.dim{opacity:.55}
+.pipe{display:flex;align-items:stretch;gap:6px}.pb{flex:1;min-width:0;border:1px solid var(--line);border-radius:12px;background:#fff;padding:9px 10px;display:flex;flex-direction:column;gap:4px}.pb .tg{font-size:.6rem;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#0277bd}.pb .nm{font-size:.8rem;font-weight:700;color:var(--ink);line-height:1.25}.pb .st{font-size:.7rem;color:var(--body);line-height:1.35}.pb{position:relative}.pb .tg{padding-right:66px}.pb.go{cursor:pointer;transition:transform .15s,box-shadow .15s}.pb.go:hover{transform:translateY(-2px);box-shadow:0 6px 16px rgba(0,0,0,.08)}.pb.sel{outline:2px solid var(--blue);outline-offset:1px}
+.vb{display:flex;align-items:center;gap:14px;border:1px solid var(--line);border-left-width:6px;border-radius:12px;padding:10px 14px;background:#fff;flex-wrap:wrap}.vb .vtx{flex:1;min-width:260px}.vb .vh{font-weight:800;font-size:1rem}.vb .vt{font-size:.78rem;color:var(--body);margin-top:2px}.vb .vbtn{display:flex;gap:8px;align-items:center;flex-wrap:wrap;position:relative}
+.vb.bad{border-color:#e53935;background:#fef2f2}.vb.bad .vh{color:#b71c1c}.vb.ok{border-color:#43a047;background:#f1f8f2}.vb.ok .vh{color:#2e7d32}.vb.warn{border-color:#f59e0b;background:#fffbeb}.vb.warn .vh{color:#b45309}.vb.run{border-color:#0277bd;background:#e6f3fc}.vb.run .vh{color:#0277bd}
+.menu{position:absolute;right:0;top:110%;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:4px;z-index:5;min-width:170px;display:flex;flex-direction:column}.menu button{border:0;background:none;text-align:left;padding:8px 10px;border-radius:8px;font-size:.8rem;cursor:pointer;color:var(--ink)}.menu button:hover{background:var(--alt)}
+.fr.sv-critical{border-left:4px solid #b71c1c}.fr.sv-high{border-left:4px solid #e53935}.fr.sv-medium{border-left:4px solid #f59e0b}.fr.sv-low{border-left:4px solid #0288d1}.fr .fq{margin-top:4px}
+.caption{font-size:.7rem;color:var(--meta)}.pb.live{border-color:rgba(4,159,217,.45)}.pb.dim{opacity:.55}
 .pb.run{border-color:#0277bd;background:#e6f3fc;animation:pbp 1.4s ease-in-out infinite}.pb.done{border-color:#43a047;background:#f1f8f2}.pb.idle{background:#fff}
 .pb .sc{position:absolute;top:8px;right:8px;font-size:.56rem;font-weight:800;letter-spacing:.4px;text-transform:uppercase;padding:2px 7px;border-radius:100px}
 .pb.run .sc{background:#0277bd;color:#fff}.pb.done .sc{background:#43a047;color:#fff}.pb.idle .sc,.pb.dim .sc{background:#eef0f3;color:var(--meta)}
@@ -249,7 +254,7 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ico=n=>`<svg class="i"><use href="#${n}"/></svg>`;
 const CWES={'CWE-78':'OS command injection','CWE-89':'SQL injection','CWE-94':'Code injection','CWE-502':'Unsafe deserialization','CWE-918':'SSRF','CWE-22':'Path traversal','CWE-798':'Hardcoded secret','CWE-113':'HTTP header injection','CWE-79':'Cross-site scripting','CWE-611':'XXE','CWE-434':'Unrestricted upload','CWE-287':'Improper authentication','CWE-862':'Missing authorization','CWE-346':'Origin validation error','CWE-352':'CSRF'};
-let GHT=null,GH=null,GHSEL=null,ME=null,tenant=null,repos=[],repo=null,tab='scan',job=null,timer=null,SCAN=null,PROOF=null,RULES=[],sel=null,PORT=null;
+let GHT=null,GH=null,GHSEL=null,GHTAB='hist',ME=null,tenant=null,repos=[],repo=null,tab='scan',job=null,timer=null,SCAN=null,PROOF=null,RULES=[],sel=null,PORT=null;
 
 async function api(path,opt={}){
   const q=tenant&&ME&&ME.role==='operator'?(path.includes('?')?'&':'?')+'tenant='+encodeURIComponent(tenant):'';
@@ -439,7 +444,7 @@ function pipeStrip(){
   const g=GH||{},c=g.connected,scans=g.scans||[],rv=(g.reviews||[])[0],fx=(g.fixes||[])[0];
   const total=g.total_findings??0,busy=!!(g.scan_job||(g.queue||[]).length);
   const lbl={run:'Running',done:'Done',idle:'Waiting',skip:'Skipped'};
-  const box=(st,tg,nm,txt)=>`<div class="pb ${st==='skip'?'dim':st}"><span class="sc">${lbl[st]}</span><div class="tg">${tg}</div><div class="nm">${nm}</div><div class="st">${txt}</div></div>`,ar=`<div class="pa">${ico('chev')}</div>`;
+  const box=(st,tg,nm,txt,go)=>`<div class="pb ${st==='skip'?'dim':st} ${go?'go':''} ${go&&go===GHTAB?'sel':''}" ${go?`data-go="${go}" title="Click for details"`:''}><span class="sc">${lbl[st]}</span><div class="tg">${tg}</div><div class="nm">${nm}</div><div class="st">${txt}</div></div>`,ar=`<div class="pa">${ico('chev')}</div>`;
   const scanTxt=g.scan_job?`scanning ${esc(g.scan_job.cwe)}${(g.queue||[]).length?` · next ${esc(g.queue.join(', '))}`:''}<br>${esc(g.scan_job.step||'')}`:
     (g.queue||[]).length?`queued: ${esc(g.queue.join(', '))}`:scans.length?`${scans.length} advisories · <b>${total}</b> confirmed findings<br>${scans.map(x=>esc(x.cwe)).join(', ')}`:'runs when main changes';
   const scanSt=busy?'run':scans.length?'done':'idle';
@@ -447,13 +452,13 @@ function pipeStrip(){
   const fixTxt=g.fixing?`${esc(g.fixing.step)}`:fx?(fx.error?`last fix failed: ${esc(fx.error)}`:`${fx.files.length} file(s) fixed · ${ago(fx.time)}`):`CodeGuard + learned rules<br>${g.core_rules||0} core · ${scans.length?'0':'—'} new learned`;
   const after=fx&&fx.before!=null&&!busy&&scans.length&&scans.every(x=>x.finished>fx.time);
   const pr=g.pr_review===false?`<div class="pb dim"><span class="sc">Skipped</span><div class="tg">CodeGuard</div><div class="nm">Change evaluation</div><div class="st">skipped for this customer</div></div>`:
-    box(rv?(rv.state==='pending'?'run':'done'):'idle','CodeGuard','Change evaluation',rv?`PR #${rv.pr} · ${rv.state==='success'?'passed':rv.state==='failure'?'issues found':esc(rv.state)}`:'waiting for a pull request');
-  return `<div class="pipe">${c?box(scanSt,'Antares','Periodic / existing code review',scanTxt):box('idle','Antares','Periodic / existing code review','connect a repository in Settings')}${ar}
-   ${box(fixSt,'CodeGuard','Code modification / editing',fixTxt)}${ar}
+    box(rv?(rv.state==='pending'?'run':'done'):'idle','CodeGuard','Change evaluation',rv?`PR #${rv.pr} · ${rv.state==='success'?'passed':rv.state==='failure'?'issues found':esc(rv.state)}`:'waiting for a pull request','pr');
+  return `<div class="pipe">${c?box(scanSt,'Antares','Periodic / existing code review',scanTxt,'hist'):box('idle','Antares','Periodic / existing code review','connect a repository in Settings')}${ar}
+   ${box(fixSt,'CodeGuard','Code modification / editing',fixTxt,'fix')}${ar}
    ${box(!c?'idle':g.polling?'run':'done','Git','Push · pull request',c?(g.polling?'checking GitHub…':esc(g.slug)):'connect a repository')}${ar}
    ${pr}${ar}
    ${box(!c?'idle':'done','Git','Merge to main',c?`branch <b>${esc(g.branch)}</b> @ ${esc(g.main_sha)}`:'—')}${ar}
-   ${box(busy?'run':after?'done':scans.length&&!fx?'done':'idle','Antares + Foundry','Existing code review'+(g.every_min?' (scheduled)':''),(after?`after the fix: <b>${total}</b> findings (was ${fx.before})`:busy?(fx?'re-checking main after the fix…':scanTxt):scans.length?`${total} findings on main`:'runs when main changes')+(g.every_min?`<br><i>re-assessed ${esc(EVERY[g.every_min])}</i>`:''))}</div>
+   ${box(busy?'run':after?'done':scans.length&&!fx?'done':'idle','Antares + Foundry','Existing code review'+(g.every_min?' (scheduled)':''),(after?`after the fix: <b>${total}</b> findings (was ${fx.before})`:busy?(fx?'re-checking main after the fix…':scanTxt):scans.length?`${total} findings on main`:'runs when main changes')+(g.every_min?`<br><i>re-assessed ${esc(EVERY[g.every_min])}</i>`:''),'hist')}</div>
    <div class="ploop">Fix the code from the security results → push → merge to main → re-checked automatically · confirmed findings become new rules</div>`;
 }
 function drawGh(){
@@ -468,37 +473,44 @@ function drawGh(){
   const rv=GH.reviews||[];if(GHSEL&&!rv.find(r=>r.pr+'-'+r.sha===GHSEL))GHSEL=null;
   const cur=GHSEL?rv.find(r=>r.pr+'-'+r.sha===GHSEL):null;
   const sev=x=>`<span class="pill sev-${esc(x.severity)}">${esc(x.severity)}</span>`;
-  const fl=GH.findings||[],tot=GH.total_findings||0,fx0=(GH.fixes||[])[0],busyNow=ghBusy();
+  const fl=GH.findings||[],tot=GH.total_findings||0,busyNow=ghBusy();
   const hi=fl.filter(f=>f.severity==='critical'||f.severity==='high').length,nfiles=new Set(fl.map(f=>f.file)).size;
-  const afterFix=fx0&&!fx0.error&&fx0.before!=null&&!busyNow&&(GH.scans||[]).length&&(GH.scans||[]).every(x=>x.finished>fx0.time);
+  const fxs=GH.fixes||[],fx0=fxs[0];
+  let chain=[];for(const f of fxs){if(!chain.length||chain[chain.length-1].time-f.time<3600)chain.push(f);else break}   // consecutive fix rounds
+  const was=chain.length?chain[chain.length-1].before:null,nfix=chain.reduce((a,x)=>a+(x.files||[]).length,0);
+  const afterFix=fx0&&!fx0.error&&was!=null&&!busyNow&&(GH.scans||[]).length&&(GH.scans||[]).every(x=>x.finished>fx0.time);
   let vc,vh,vt;
   if(GH.fixing){vc='run';vh='Fixing the code…';vt=esc(GH.fixing.step)}
-  else if(busyNow&&GH.scan_job||(GH.queue||[]).length){vc='run';vh='Assessing…';vt=GH.scan_job?`Antares is ranking and Foundry is verifying for ${esc(GH.scan_job.cwe)}`:'queued'}
-  else if(afterFix&&tot===0){vc='ok';vh=`All fixed: 0 confirmed vulnerabilities on ${esc(GH.branch)}`;vt=`Was ${fx0.before}. CodeGuard fixed ${fx0.files.length} file(s) and pushed to ${esc(GH.branch)}; Foundry re-checked and found nothing.`}
-  else if(afterFix){vc='warn';vh=`Fixed ${Math.max(0,fx0.before-tot)} of ${fx0.before}: ${tot} confirmed ${tot===1?'vulnerability remains':'vulnerabilities remain'}`;vt='Press Fix & push again to take another round.'}
-  else if(tot>0){vc='bad';vh=`Verdict: ${tot} confirmed ${tot===1?'vulnerability':'vulnerabilities'} in ${nfiles} file(s)${hi?`, ${hi} critical/high`:''}. Not fixed yet.`;vt='Each one quotes the vulnerable line. Press Fix & push to have CodeGuard fix them and push to '+esc(GH.branch)+'.'}
-  else if((GH.scans||[]).length){vc='ok';vh='Verdict: no confirmed vulnerabilities';vt='Antares and Foundry found nothing exploitable in the assessed advisories.'}
+  else if(GH.scan_job||(GH.queue||[]).length){vc='run';vh='Assessing…';vt=GH.scan_job?`Antares is ranking and Foundry is verifying for ${esc(GH.scan_job.cwe)}`:'queued'}
+  else if(afterFix&&tot===0){vc='ok';vh=`All fixed: 0 confirmed vulnerabilities on ${esc(GH.branch)}`;vt=`Was ${was}. CodeGuard fixed ${nfix} file(s) in ${chain.length} round(s) and pushed to ${esc(GH.branch)}; Foundry re-checked and found nothing.`}
+  else if(afterFix){vc='warn';vh=`${tot} confirmed ${tot===1?'vulnerability remains':'vulnerabilities remain'} (was ${was})`;vt='Press Fix & push to take another round.'}
+  else if(tot>0){vc='bad';vh=`${tot} confirmed ${tot===1?'vulnerability':'vulnerabilities'} in ${nfiles} file(s)${hi?` · ${hi} critical/high`:''}`;vt='Not fixed yet. Each one quotes the vulnerable line. Fix & push lets CodeGuard fix them on '+esc(GH.branch)+'.'}
+  else if((GH.scans||[]).length){vc='ok';vh='No confirmed vulnerabilities';vt='Antares and Foundry found nothing exploitable in the assessed advisories.'}
   else{vc='idle';vh='No assessment yet';vt='Press Assess now.'}
-  const verdict=`<div class="vd ${vc}"><div class="vh">${vh}</div><div class="vt">${vt}</div></div>`;
-  const fhtml=fl.length?fl.map((f,i)=>`<div class="fr" data-i="${i}"><div class="fh">${sev(f)} <b>${esc(f.class)}</b> <span>${esc(f.title)}</span></div><div class="lbl">${esc(f.file)}:${f.line}</div><pre class="q fq hidden">${esc(f.quote||'')}</pre></div>`).join(''):`<div class="empty">${tot===0&&(GH.scans||[]).length?'Nothing confirmed.':'Findings appear here after the first assessment.'}</div>`;
-  const fixes=(GH.fixes||[]).map(x=>`<div class="fr"><div class="fh">${x.error?'<span class="pill warn">failed</span>':'<span class="pill ok">pushed</span>'} <span>${x.error?esc(x.error):`${x.files.length} file(s) fixed (${x.before} findings before)`}</span></div><div class="lbl">${ago(x.time)}${x.files.length?' · '+x.files.map(f=>esc(f.file)).join(', '):''}${x.skipped&&x.skipped.length?` · ${x.skipped.length} skipped`:''}</div></div>`).join('')||'<div class="lbl">No fix has been pushed yet.</div>';
   const KIND={initial:'First assessment','main changed':'Main changed',scheduled:'Scheduled',manual:'Manual','after fix':'After a fix'};
-  const hist=(GH.main_events||[]).map(e=>{const done=e.scans.filter(x=>x.findings!=null),run=(GH.queue||[]).length||e.scans.some(x=>x.findings==null);
-    return `<div class="fr"><div class="fh"><span class="pill ${e.kind==='scheduled'?'info':e.kind==='after fix'?'ok':'mute'}">${esc(KIND[e.kind]||e.kind||'Assessment')}</span><span>${ago(e.time)}</span><span class="lbl">main @ ${esc(e.sha)}</span></div><div class="lbl">${e.scans.length?e.scans.map(x=>`${esc(x.cwe)}: ${x.findings==null?'running…':x.findings}`).join(' · '):'starting…'}${done.length===e.scans.length&&e.scans.length?` · ${done.reduce((a,x)=>a+x.findings,0)} findings in total`:''}</div></div>`}).join('')||'<div class="lbl">No assessment has run yet.</div>';
+  const kcls={scheduled:'info','after fix':'ok','main changed':'warn',manual:'mute',initial:'mute'};
+  const hist=(GH.main_events||[]).map(e=>`<div class="fr"><div class="fh"><span class="pill ${kcls[e.kind]||'mute'}">${esc(KIND[e.kind]||'Assessment')}</span><b>${ago(e.time)}</b><span class="lbl">main @ ${esc(e.sha)}</span></div><div class="lbl">${e.scans.length?e.scans.map(x=>`${esc(x.cwe)}: <b style="color:${x.findings===0?'#2e7d32':x.findings==null?'#0277bd':'#b71c1c'}">${x.findings==null?'running…':x.findings}</b>`).join(' · '):'starting…'}</div></div>`).join('')||'<div class="empty">No assessment has run yet.</div>';
+  const fixh=fxs.map(x=>`<div class="fr"><div class="fh">${x.error?'<span class="pill warn">failed</span>':'<span class="pill ok">pushed</span>'}<b>${ago(x.time)}</b><span>${x.error?esc(x.error):`${x.files.length} file(s) fixed · ${x.before} findings before`}</span></div>${x.files.length?`<div class="lbl">${x.files.map(f=>esc(f.file)).join(', ')}</div>`:''}</div>`).join('')+`<a class="lbl" href="https://github.com/${esc(GH.slug)}/commits/${esc(GH.branch)}" target="_blank" rel="noopener">View the commits on GitHub</a>`||'<div class="empty">No fix pushed yet.</div>';
   const rows=rv.map(r=>`<tr class="r ${cur&&r===cur?'sel':''}" data-k="${r.pr}-${esc(r.sha)}"><td><b>#${r.pr}</b> ${esc(r.title)}<div class="lbl">${esc(r.author)} · ${esc(r.sha)}</div></td><td><span class="pill ${r.state==='success'?'ok':r.state==='failure'?'bad':r.state==='error'?'warn':'info'}">${r.state==='success'?'passed':r.state==='failure'?'issues found':r.state}</span></td><td>${r.findings?r.findings.length:'—'}</td><td>${ago(r.finished||r.started)}</td></tr>`).join('');
   const det=cur?(cur.state==='error'?`<div class="lbl">Review could not run: ${esc(cur.error||'')}</div>`:cur.state==='pending'?'<div class="lbl">Reviewing…</div>':
     `<div class="lbl" style="color:var(--ink)">${esc(cur.summary||'')}</div>${cur.status_error?`<div class="lbl" style="color:#b45309">${esc(cur.status_error)}</div>`:''}<div class="lbl">${cur.files} file(s) checked against ${cur.rules} rules. <a href="${esc(cur.url)}" target="_blank" rel="noopener">Open PR #${cur.pr} on GitHub</a></div>
-     ${(cur.findings||[]).map(f=>`<div class="fr"><div class="fh">${sev(f)} <b>${esc(f.cwe)}</b> <span>${esc(f.title)}</span></div><div class="lbl">${esc(f.file)}:${f.line}</div><pre class="q" style="max-height:70px">${esc(f.quote)}</pre>${f.fix?`<pre class="q" style="max-height:80px">${esc(f.fix)}</pre>`:''}</div>`).join('')}`):'';
+     ${(cur.findings||[]).map(f=>`<div class="fr sv-${esc(f.severity)}"><div class="fh">${sev(f)} <b>${esc(f.cwe)}</b> <span>${esc(f.title)}</span></div><div class="lbl">${esc(f.file)}:${f.line}</div><pre class="q" style="max-height:70px">${esc(f.quote)}</pre>${f.fix?`<pre class="q" style="max-height:80px">${esc(f.fix)}</pre>`:''}</div>`).join('')}`):'';
+  const prh=`<table class="rv"><tr><th>Pull request review</th><th>CodeGuard</th><th>Findings</th><th>When</th></tr>${rows||`<tr><td colspan="4" class="lbl">${GH.pr_review===false?'PR review is off for this repository (Settings).':'No pull requests reviewed yet.'}</td></tr>`}</table>${det?`<div style="display:flex;flex-direction:column;gap:6px;padding:8px 4px">${det}</div>`:''}`;
+  const panes={hist:hist,fix:fixh,pr:prh};
+  const fhtml=fl.length?fl.map((f,i)=>`<div class="fr sv-${esc(f.severity)}" data-i="${i}"><div class="fh">${sev(f)} <b>${esc(f.class)}</b> <span>${esc(f.title)}</span></div><div class="lbl">${esc(f.file)}:${f.line}</div><pre class="q fq hidden">${esc(f.quote||'')}</pre></div>`).join(''):
+    `<div class="empty">${(GH.scans||[]).length?'<b style="color:#2e7d32">Nothing confirmed.</b><br>Last verified '+ago(Math.max(...GH.scans.map(x=>x.finished||0)))+'.':'Findings appear here after the first assessment.'}</div>`;
   $('pane').innerHTML=head+`<div id="pipe">${pipeStrip()}</div>
-   <div class="bar2"><span class="lbl">Connected: <b style="color:var(--ink)">${esc(GH.slug)}</b> (${GH.private?'private':'public'}) · branch ${esc(GH.branch)} · Foundry re-assesses ${esc(EVERY[GH.every_min||0])}${GH.every_min?` (next ${nextIn(GH)})`:''}${GH.auto_fix?' · auto-fix on':''} · checked ${ago(GH.last_poll)}${GH.last_error?` · <span style="color:#dc2626">${esc(GH.last_error)}</span>`:''}</span><span style="flex:1"></span>
-    <button class="btn sec sm" id="ghsync">${ico('play')}Check now</button><button class="btn sec sm" id="ghassess">${ico('search')}Assess now</button><button class="btn sec sm" id="ghfix" ${GH.fixing?'disabled':''}>${ico('shield')}Fix &amp; push to ${esc(GH.branch)}</button><button class="btn go sm" id="ghcycle">${ico('play')}Run full cycle</button><button class="btn sec sm" id="ghoff">Settings</button></div>
-   ${verdict}
-   <div style="display:grid;grid-template-columns:minmax(340px,1.2fr) minmax(300px,1fr);gap:14px;flex:1;min-height:0">
-    <div class="card scroll"><div class="cbody" style="gap:6px"><div class="cname" style="font-size:.9rem">Confirmed findings on ${esc(GH.branch)} <span class="lbl">(click one to see the vulnerable line)</span></div>${fhtml}</div></div>
-    <div style="display:flex;flex-direction:column;gap:14px;min-height:0">
-     <div class="card" style="flex:none"><div class="cbody" style="gap:6px"><div class="cname" style="font-size:.9rem">Fixes pushed by CodeGuard</div>${fixes}<a class="lbl" href="https://github.com/${esc(GH.slug)}/commits/${esc(GH.branch)}" target="_blank" rel="noopener">View commits on GitHub</a></div></div>
-     <div class="card scroll" style="flex:1;min-height:90px"><div class="cbody" style="gap:6px"><div class="cname" style="font-size:.9rem">Assessment history <span class="lbl">(Foundry ${esc(EVERY[GH.every_min||0])})</span></div>${hist}</div></div>
-     <div class="card scroll"><table class="rv"><tr><th>Pull request review</th><th>CodeGuard</th><th>Findings</th><th>When</th></tr>${rows||`<tr><td colspan="4" class="lbl">${GH.pr_review===false?'PR review is off for this repository (Settings).':'No pull requests reviewed yet.'}</td></tr>`}</table>${det?`<div class="cbody" style="gap:6px">${det}</div>`:''}</div></div></div>`;
+   <div class="caption">${esc(GH.slug)} (${GH.private?'private':'public'}) · branch ${esc(GH.branch)} · Foundry re-assesses ${esc(EVERY[GH.every_min||0])}${GH.every_min?` (next ${nextIn(GH)})`:''}${GH.auto_fix?' · auto-fix on':''} · checked ${ago(GH.last_poll)}${GH.last_error?` · <span style="color:#dc2626">${esc(GH.last_error)}</span>`:''} · click a stage for its details</div>
+   <div class="vb ${vc}"><div class="vtx"><div class="vh">${vh}</div><div class="vt">${vt}</div></div>
+    <div class="vbtn"><button class="btn go sm" id="ghcycle">${ico('play')}Run full cycle</button><button class="btn sec sm" id="ghassess">${ico('search')}Assess now</button><button class="btn sec sm" id="ghfix" ${GH.fixing?'disabled':''}>${ico('shield')}Fix &amp; push</button><button class="btn sec sm" id="ghmore" title="More">⋯</button>
+     <div class="menu hidden" id="ghmenu"><button id="ghsync">Check GitHub now</button><button id="ghoff">Settings</button></div></div></div>
+   <div style="display:grid;grid-template-columns:minmax(340px,1.15fr) minmax(320px,1fr);gap:14px;flex:1;min-height:0">
+    <div class="card scroll"><div class="cbody" style="gap:6px"><div class="cname" style="font-size:.9rem">Confirmed findings on ${esc(GH.branch)} <span class="lbl">· click one to see the vulnerable line</span></div>${fhtml}</div></div>
+    <div class="card" style="min-height:0"><div style="padding:10px 12px 0"><div class="seg" id="ghseg"><button data-x="hist" class="${GHTAB==='hist'?'on':''}">History (${(GH.main_events||[]).length})</button><button data-x="fix" class="${GHTAB==='fix'?'on':''}">Fixes (${fxs.length})</button><button data-x="pr" class="${GHTAB==='pr'?'on':''}">Pull requests (${rv.length})</button></div></div>
+     <div class="cbody scroll" style="gap:6px;overflow:auto">${panes[GHTAB]}</div></div></div>`;
+  document.querySelectorAll('#ghseg button').forEach(b=>b.onclick=()=>{GHTAB=b.dataset.x;drawGh()});
+  document.querySelectorAll('.pb[data-go]').forEach(b=>b.onclick=()=>{GHTAB=b.dataset.go;drawGh()});
+  $('ghmore').onclick=e=>{e.stopPropagation();$('ghmenu').classList.toggle('hidden')};document.onclick=()=>{const m=$('ghmenu');if(m)m.classList.add('hidden')};
   document.querySelectorAll('.fr[data-i]').forEach(e=>e.onclick=()=>e.querySelector('.fq').classList.toggle('hidden'));
   document.querySelectorAll('.rv tr.r').forEach(t=>t.onclick=()=>{GHSEL=t.dataset.k;drawGh()});
   $('ghsync').onclick=async()=>{GH.polling=true;drawGh();ghTick();await api('/api/github/sync?repo='+encodeURIComponent(repo),{method:'POST'});setStatus('Checking GitHub','looking for new pull requests and commits',true)};
