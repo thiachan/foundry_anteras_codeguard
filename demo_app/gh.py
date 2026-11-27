@@ -126,7 +126,7 @@ def public_view(tenant: str, repo: str | None, svc: Any = None) -> dict:
             "last_poll": c.get("last_poll"), "last_error": c.get("last_error"), "polling": f"{tenant}/{repo}" in _BUSY,
             "every_min": c.get("every_min", 0), "auto_fix": bool(c.get("auto_fix")), "last_assess": c.get("last_assess"),
             "private": bool(c.get("private")), "autofix_left": c.get("autofix_left", 0),
-            "main_events": c.get("main_events", [])[-8:][::-1],
+            "main_events": c.get("main_events", [])[-80:][::-1],
             "reviews": reviews(tenant, repo, limit=15)}
 
 
@@ -335,6 +335,7 @@ def assess_now(c: dict, kind: str, sha: str | None = None, cycle: bool = False) 
     c["last_assess"] = time.time()
     c.setdefault("main_events", []).append({"sha": (sha or c.get("main_sha") or "")[:7], "time": time.time(), "scans": [],
                                             "kind": kind})
+    c["main_events"] = c["main_events"][-200:]
     if cycle or (c.get("auto_fix") and kind != "after fix"):
         c["autofix_left"] = 2          # fix + one verify-and-fix round, then stop
 
