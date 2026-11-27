@@ -1,4 +1,4 @@
-"""GitHub integration for one tenant: PR gate, main-branch re-scan, rules-install PR.
+"""GitHub integration per repository: rank -> verify -> fix & push to main -> periodic re-assessment (+ optional PR gate).
 
 The demo host only accepts inbound 443 from a few allow-listed IPs, so GitHub cannot call it. Instead the host
 POLLS the connected repository (outbound only) and posts results back:
@@ -37,6 +37,8 @@ CONTEXT = "managed-code-security/codeguard"
 POLL_SECONDS = 45
 REVIEW_LOCK = threading.Lock()
 _BUSY: set[str] = set()
+OWN_HEAD: dict[str, str] = {}      # head commit created by our own fix push (so it does not re-arm auto-fix)
+DEFAULT_CWES = ["CWE-78", "CWE-89", "CWE-502"]
 
 
 class GhError(Exception):
@@ -68,15 +70,20 @@ def api(token: str, method: str, path: str, body: Any = None, accept: str = "app
 
 
 # ------------------------------------------------------------------ connection state
-def _key(tenant: str) -> str:
-    return f"tenants/{tenant}/github.json"
+def _key(tenant: str, repo: str) -> str:
+    return f"tenants/{tenant}/github/{repo}.json"
 
 
-def config(tenant: str) -> dict | None:
-    return store.get(_key(tenant))
+def config(tenant: str, repo: str | None) -> dict | None:
+    return store.get(_key(tenant, repo)) if repo else None
 
 
-FIXING: dict[str, dict] = {}
+def repos_of(tenant: str) -> list[str]:
+    return sorted(k["Key"].rsplit("/", 1)[1][:-5] for k in store.list_keys(f"tenants/{tenant}/github/")
+                  if k["Key"].endswith(".json"))
+
+
+FIXING: dict[str, dict] = {}     # key: tenant/repo
 
 
 def _scan_summary(tenant: str, repo: str) -> list[dict]:
@@ -91,36 +98,39 @@ def _scan_summary(tenant: str, repo: str) -> list[dict]:
             for r in latest.values()]
 
 
-def public_view(tenant: str, svc: Any = None) -> dict:
-    c = config(tenant)
+def public_view(tenant: str, repo: str | None, svc: Any = None) -> dict:
+    c = config(tenant, repo)
     if not c:
         return {"connected": False}
     job = next(({"cwe": j["cwe"], "step": j.get("step")} for j in (svc.JOBS.values() if svc else [])
-                if j["kind"] == "scan" and j["tenant"] == tenant and j["status"] == "running"), None)
+                if j["kind"] == "scan" and j["tenant"] == tenant and j.get("repo") == repo and j["status"] == "running"), None)
     core = 0
     if svc:
         from foundry_poc.prevention import CODEGUARD_VERSION
         core = len(list((svc.ROOT / "vendor" / "codeguard" / CODEGUARD_VERSION / "rules").glob("*.mdc")))
-    extra = {"scans": _scan_summary(tenant, c["repo"]), "scan_job": job, "fixing": FIXING.get(tenant),
+    extra = {"scans": _scan_summary(tenant, c["repo"]), "scan_job": job, "fixing": FIXING.get(f"{tenant}/{repo}"),
              "core_rules": core, "rules_pr": c.get("rules_pr"),
              "total_findings": len(svc.repo_findings(tenant, c["repo"])) if svc else 0}
     return {**extra, "connected": True, "slug": c["slug"], "repo": c["repo"], "branch": c["branch"],
             "token_hint": "…" + c["token"][-4:], "main_sha": (c.get("main_sha") or "")[:7], "empty": bool(c.get("empty")),
             "pr_review": c.get("pr_review", True), "scan_cwes": c.get("scan_cwes") or [],
             "queue": c.get("scan_queue") or [], "fixes": c.get("fixes", [])[-3:][::-1],
-            "last_poll": c.get("last_poll"), "last_error": c.get("last_error"), "polling": tenant in _BUSY,
+            "last_poll": c.get("last_poll"), "last_error": c.get("last_error"), "polling": f"{tenant}/{repo}" in _BUSY,
+            "every_min": c.get("every_min", 0), "auto_fix": bool(c.get("auto_fix")), "last_assess": c.get("last_assess"),
+            "private": bool(c.get("private")), "autofix_left": c.get("autofix_left", 0),
             "main_events": c.get("main_events", [])[-5:][::-1],
-            "reviews": reviews(tenant, limit=15)}
+            "reviews": reviews(tenant, repo, limit=15)}
 
 
-def reviews(tenant: str, limit: int = 15) -> list[dict]:
-    keys = sorted(store.list_keys(f"tenants/{tenant}/reviews/"), key=lambda k: k["LastModified"], reverse=True)[:limit]
+def reviews(tenant: str, repo: str, limit: int = 15) -> list[dict]:
+    keys = sorted(store.list_keys(f"tenants/{tenant}/reviews/{repo}/"), key=lambda k: k["LastModified"], reverse=True)[:limit]
     out = [store.get(k["Key"]) for k in keys if k["Key"].endswith(".json")]
     return [{k: v for k, v in r.items() if k != "diff_files"} for r in out if r]
 
 
-def disconnect(tenant: str) -> None:
-    store.delete_prefix(_key(tenant))
+def disconnect(tenant: str, repo: str) -> None:
+    store.delete_prefix(_key(tenant, repo))
+    store.delete_prefix(f"tenants/{tenant}/reviews/{repo}/")
 
 
 # ------------------------------------------------------------------ diff handling
@@ -276,7 +286,7 @@ def review_pr(root: Path, tenant: str, c: dict, pr: dict, model: str) -> dict:
     token, slug = c["token"], c["slug"]
     rec = {"pr": num, "title": _clean(pr["title"], 120), "url": pr["html_url"], "sha": sha[:7], "author": pr["user"]["login"],
            "state": "pending", "started": time.time()}
-    store.put(f"tenants/{tenant}/reviews/{num:05d}-{sha[:12]}.json", rec)
+    store.put(f"tenants/{tenant}/reviews/{c['repo']}/{num:05d}-{sha[:12]}.json", rec)
     _status(rec, token, slug, sha, "pending", "CodeGuard review in progress")
     try:
         diff = api(token, "GET", f"/repos/{slug}/pulls/{num}", accept="application/vnd.github.diff", raw=True)
@@ -284,7 +294,7 @@ def review_pr(root: Path, tenant: str, c: dict, pr: dict, model: str) -> dict:
         if not res.get("files"):      # e.g. only docs/rules changed: no comment, just a green status
             rec.update(res, state="success", finished=time.time())
             _status(rec, token, slug, sha, "success", "No reviewable source changes")
-            store.put(f"tenants/{tenant}/reviews/{num:05d}-{sha[:12]}.json", rec)
+            store.put(f"tenants/{tenant}/reviews/{c['repo']}/{num:05d}-{sha[:12]}.json", rec)
             return rec
         blocking = [f for f in res["findings"] if f["severity"] != "low"]
         rec.update(res, state="failure" if blocking else "success", finished=time.time())
@@ -306,70 +316,111 @@ def review_pr(root: Path, tenant: str, c: dict, pr: dict, model: str) -> dict:
     except Exception as e:  # noqa: BLE001
         rec.update(state="error", error=str(e)[:200], finished=time.time())
         _status(rec, token, slug, sha, "error", "review could not run")
-    store.put(f"tenants/{tenant}/reviews/{num:05d}-{sha[:12]}.json", rec)
+    store.put(f"tenants/{tenant}/reviews/{c['repo']}/{num:05d}-{sha[:12]}.json", rec)
     return rec
 
 
 # ------------------------------------------------------------------ poller
-def poll_tenant(tenant: str, svc: Any) -> None:
-    """One pass: review new/updated open PRs; start a scan when the default branch moved."""
-    if tenant in _BUSY:
+def assess_now(c: dict, kind: str, sha: str | None = None, cycle: bool = False) -> None:
+    """Queue one Antares + Foundry scan per advisory for this repo (rank -> verify)."""
+    c["scan_queue"] = list(c.get("scan_cwes") or DEFAULT_CWES)
+    c["last_assess"] = time.time()
+    c.setdefault("main_events", []).append({"sha": (sha or c.get("main_sha") or "")[:7], "time": time.time(), "scans": [],
+                                            "kind": kind})
+    if cycle or (c.get("auto_fix") and kind != "after fix"):
+        c["autofix_left"] = 2          # fix + one verify-and-fix round, then stop
+
+
+def _running_scan(svc: Any, tenant: str, repo: str) -> bool:
+    return any(j["kind"] == "scan" and j["tenant"] == tenant and j.get("repo") == repo and j["status"] == "running"
+               for j in list(svc.JOBS.values()))
+
+
+def poll_repo(tenant: str, repo: str, svc: Any) -> None:
+    """One pass for one repo: PR reviews (optional), main moved -> assess, schedule due -> assess, queued scans, auto-fix."""
+    k = f"{tenant}/{repo}"
+    if k in _BUSY:
         return
-    _BUSY.add(tenant)
-    c = config(tenant)
+    _BUSY.add(k)
+    c = config(tenant, repo)
     try:
         if not c:
             return
         c["last_error"] = None
-        if c.get("pr_review", True):
+        if c.get("pr_review", False):
             for pr in api(c["token"], "GET", f"/repos/{c['slug']}/pulls?state=open&per_page=20"):
                 sha = pr["head"]["sha"]
-                if store.get(f"tenants/{tenant}/reviews/{pr['number']:05d}-{sha[:12]}.json"):
+                if store.get(f"tenants/{tenant}/reviews/{repo}/{pr['number']:05d}-{sha[:12]}.json"):
                     continue
                 with REVIEW_LOCK:
                     review_pr(svc.ROOT, tenant, c, pr, svc.load_model())
         head = _head(c)
-        if head and head != c.get("main_sha") and (c.get("main_sha") or c.get("empty")):
-            # "Merge to main" -> Antares + Foundry review of the whole repository, one scan per configured advisory
-            try:
+        request = c.pop("assess_request", None)
+        if head and head != c.get("main_sha") and (c.get("main_sha") or c.get("empty")) and k not in FIXING:
+            try:                                     # "Merge to main" -> Antares + Foundry review of the whole repository
                 svc.refresh_github_repo(tenant, c)
+                own = OWN_HEAD.get(k) == head
                 c["main_sha"], c["empty"] = head, False
-                c["scan_queue"] = list(c.get("scan_cwes") or [svc.suggested_cwe(tenant, c["repo"])])
-                c.setdefault("main_events", []).append({"sha": head[:7], "time": time.time(), "scans": []})
+                assess_now(c, "after fix" if own else "main changed", head, cycle=(request == "cycle"))
             except Exception as e:  # noqa: BLE001
                 c["last_error"] = f"could not sync repository: {str(e)[:150]}"
         elif head and not c.get("main_sha"):
             c["main_sha"] = head
-        if c.get("install_rules_request"):        # asked for from outside the portal (e.g. by the MSSP's engineer)
+        elif request and head and not c.get("scan_queue"):          # "Assess now" / "Run full cycle"
+            try:
+                svc.refresh_github_repo(tenant, c)
+                c["empty"] = False
+                assess_now(c, "manual", head, cycle=(request == "cycle"))
+            except Exception as e:  # noqa: BLE001
+                c["last_error"] = f"could not sync repository: {str(e)[:150]}"
+        elif (c.get("every_min") and head and not c.get("scan_queue") and not _running_scan(svc, tenant, repo)
+              and k not in FIXING and time.time() - c.get("last_assess", 0) >= c["every_min"] * 60):
+            try:                                     # periodic in-depth assessment
+                svc.refresh_github_repo(tenant, c)
+                assess_now(c, "scheduled", head)
+            except Exception as e:  # noqa: BLE001
+                c["last_error"] = f"could not sync repository: {str(e)[:150]}"
+        if c.get("install_rules_request"):          # asked for from outside the portal (e.g. by the MSSP's engineer)
             c["install_rules_request"] = False
             try:
-                c["rules_pr"] = install_rules(svc.ROOT, tenant)
+                c["rules_pr"] = install_rules(svc.ROOT, tenant, repo)
             except Exception as e:  # noqa: BLE001
                 c["rules_pr"] = {"error": str(e)[:200]}
         if c.get("scan_queue"):
             try:
                 cwe = c["scan_queue"][0]
-                job = svc.start_scan(tenant, c["repo"], cwe)
+                job = svc.start_scan(tenant, repo, cwe)
                 c["scan_queue"].pop(0)
                 if c.get("main_events"):
                     c["main_events"][-1]["scans"].append({"cwe": cwe, "id": job["id"]})
             except RuntimeError:
                 pass          # a scan is running; the next one starts on a following pass
+        elif (c.get("autofix_left", 0) > 0 and k not in FIXING and not _running_scan(svc, tenant, repo)
+              and c.get("main_events") and c["main_events"][-1]["scans"]):
+            c["autofix_left"] -= 1                  # rank + verify finished: let CodeGuard fix and push to main
+            findings = svc.repo_findings(tenant, repo)
+            if findings:
+                start_fix(svc.ROOT, tenant, repo, findings, svc.load_model())
+            else:
+                c["autofix_left"] = 0
     except Exception as e:  # noqa: BLE001
-        c = config(tenant) or c
+        c = config(tenant, repo) or c
         if c:
             c["last_error"] = str(e)[:200]
     finally:
         if c:
             c["last_poll"] = time.time()
-            fresh = config(tenant)       # keep settings changed in the portal while this pass was running
+            fresh = config(tenant, repo)       # keep settings changed in the portal while this pass was running
             if fresh:
-                for k in ("main_sha", "empty", "scan_queue", "main_events", "last_error", "last_poll", "rules_pr", "install_rules_request"):
-                    if k in c:
-                        fresh[k] = c[k]
+                for key in ("main_sha", "empty", "scan_queue", "main_events", "last_error", "last_poll", "rules_pr",
+                            "install_rules_request", "last_assess", "autofix_left"):
+                    if key in c:
+                        fresh[key] = c[key]
+                if "assess_request" not in c:
+                    fresh.pop("assess_request", None)
                 c = fresh
-            store.put(_key(tenant), c)
-        _BUSY.discard(tenant)
+            store.put(_key(tenant, repo), c)
+        _BUSY.discard(k)
 
 
 def _head(c: dict) -> str | None:
@@ -384,23 +435,24 @@ def _head(c: dict) -> str | None:
 def poll_loop(svc: Any) -> None:
     while True:
         try:
-            for k in store.list_keys("tenants/"):
-                if k["Key"].endswith("/github.json"):
-                    poll_tenant(k["Key"].split("/")[1], svc)
+            for key in store.list_keys("tenants/"):
+                m = re.match(r"^tenants/([^/]+)/github/([^/]+)\.json$", key["Key"])
+                if m:
+                    poll_repo(m.group(1), m.group(2), svc)
         except Exception:  # noqa: BLE001
             pass
         time.sleep(POLL_SECONDS)
 
 
-def kick(tenant: str, svc: Any) -> None:
-    threading.Thread(target=poll_tenant, args=(tenant, svc), daemon=True).start()
+def kick(tenant: str, repo: str, svc: Any) -> None:
+    threading.Thread(target=poll_repo, args=(tenant, repo, svc), daemon=True).start()
 
 
 # ------------------------------------------------------------------ install rules
-def install_rules(root: Path, tenant: str) -> dict:
+def install_rules(root: Path, tenant: str, repo: str) -> dict:
     """Open a PR adding CodeGuard core + learned rules to .cursor/rules/ so the developer's assistant reads them."""
     from foundry_poc.prevention import CODEGUARD_VERSION
-    c = config(tenant)
+    c = config(tenant, repo)
     if not c:
         raise GhError("connect a repository first")
     token, slug = c["token"], c["slug"]
@@ -446,9 +498,9 @@ def _put_file(token: str, slug: str, branch: str, path: str, data: bytes, messag
     api(token, "PUT", f"/repos/{slug}/contents/{path}", body)
 
 
-def seed_repo(root: Path, tenant: str) -> dict:
+def seed_repo(root: Path, tenant: str, repo: str) -> dict:
     """Commit the bundled intentionally-vulnerable demo service to the default branch (demo tenants only)."""
-    c = config(tenant)
+    c = config(tenant, repo)
     if not c:
         raise GhError("connect a repository first")
     src = root / "samples" / "meridian-bad"
@@ -464,12 +516,12 @@ prefer the standard safe API (parameterized queries, no shell, safe loaders, all
 Return the COMPLETE fixed file in a single ```python block and nothing else."""
 
 
-def fix_code(root: Path, tenant: str, findings: list[dict], model: str, progress: Any = None) -> dict:
+def fix_code(root: Path, tenant: str, repo: str, findings: list[dict], model: str, progress: Any = None) -> dict:
     """'Fix the code based on security evaluation results': rewrite each affected file with the rules in context
     and commit to the default branch (the PR evaluation stage is skipped for this flow)."""
     import ast
     from foundry_poc.llm import BedrockBackend
-    c = config(tenant)
+    c = config(tenant, repo)
     if not c:
         raise GhError("connect a repository first")
     token, slug, branch = c["token"], c["slug"], c["branch"]
@@ -509,28 +561,34 @@ def fix_code(root: Path, tenant: str, findings: list[dict], model: str, progress
                        + "\n\nManaged Code Security: fixed with CodeGuard + learned rules in context.",
             "branch": branch, "sha": cur["sha"], "content": base64.b64encode(new.encode()).decode()})
         done.append({"file": path, "findings": len(fs)})
-    c = config(tenant) or c
+    if done:
+        try:
+            OWN_HEAD[f"{tenant}/{repo}"] = _head(c) or ""
+        except GhError:
+            pass
+    c = config(tenant, repo) or c
     c.setdefault("fixes", []).append({"time": time.time(), "files": done, "skipped": skipped, "before": len(findings)})
-    store.put(_key(tenant), c)
+    store.put(_key(tenant, repo), c)
     return {"fixed": done, "skipped": skipped}
 
 
-def start_fix(root: Path, tenant: str, findings: list[dict], model: str) -> dict:
-    if tenant in FIXING:
+def start_fix(root: Path, tenant: str, repo: str, findings: list[dict], model: str) -> dict:
+    k = f"{tenant}/{repo}"
+    if k in FIXING:
         raise GhError("a fix is already running")
-    FIXING[tenant] = {"started": time.time(), "step": "starting", "files": len({f["file"] for f in findings})}
+    FIXING[k] = {"started": time.time(), "step": "starting", "files": len({f["file"] for f in findings})}
 
     def run() -> None:
         try:
-            fix_code(root, tenant, findings, model, progress=lambda m: FIXING[tenant].__setitem__("step", m))
+            fix_code(root, tenant, repo, findings, model, progress=lambda m: FIXING[k].__setitem__("step", m))
         except Exception as e:  # noqa: BLE001
-            c = config(tenant)
+            c = config(tenant, repo)
             if c:
                 c.setdefault("fixes", []).append({"time": time.time(), "files": [], "skipped": [], "error": str(e)[:200],
                                                   "before": len(findings)})
-                store.put(_key(tenant), c)
+                store.put(_key(tenant, repo), c)
         finally:
-            FIXING.pop(tenant, None)
+            FIXING.pop(k, None)
 
     threading.Thread(target=run, daemon=True).start()
-    return {"started": True, "files": FIXING[tenant]["files"]}
+    return {"started": True, "files": FIXING[k]["files"]}

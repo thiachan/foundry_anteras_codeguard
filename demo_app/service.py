@@ -186,7 +186,8 @@ def _finish_repo(tenant: str, name: str, src: Path, meta: dict) -> dict:
     return meta
 
 
-def add_git(tenant: str, url: str, ref: str | None, name: str | None, token: str | None = None) -> dict:
+def add_git(tenant: str, url: str, ref: str | None, name: str | None, token: str | None = None,
+            source: str = "git") -> dict:
     url = url.strip()
     if not GIT_RE.match(url):
         raise ValueError("only https://github.com, gitlab.com or bitbucket.org repository URLs are accepted")
@@ -218,7 +219,7 @@ def add_git(tenant: str, url: str, ref: str | None, name: str | None, token: str
         shutil.rmtree(dest, ignore_errors=True)
         raise ValueError("could not clone (is the repository public?)")
     try:
-        return _finish_repo(tenant, name, dest, {"source": "git", "url": url, "ref": ref or "default"})
+        return _finish_repo(tenant, name, dest, {"source": source, "url": url, "ref": ref or "default"})
     except Exception:
         shutil.rmtree(dest, ignore_errors=True)
         raise
@@ -258,6 +259,7 @@ def add_zip(tenant: str, zip_path: Path, name: str, filename: str) -> dict:
 
 
 def delete_repo(tenant: str, repo: str) -> None:
+    gh.disconnect(tenant, repo)
     shutil.rmtree(_repo_dir(tenant, repo), ignore_errors=True)
     store.delete_prefix(f"tenants/{tenant}/repos/{repo}/")
 
@@ -271,10 +273,10 @@ def ensure_repo_local(tenant: str, repo: str) -> Path:
     if meta and meta["source"] == "sample":
         add_sample(tenant, repo)
         return d
-    if meta and meta["source"] == "git":
-        gh_cfg = gh.config(tenant)
-        tok = gh_cfg["token"] if gh_cfg and gh_cfg["repo"] == repo else None
-        add_git(tenant, meta["url"], None if meta["ref"] == "default" else meta["ref"], repo, token=tok)
+    if meta and meta["source"] in ("git", "github"):
+        gh_cfg = gh.config(tenant, repo)
+        add_git(tenant, meta["url"], None if meta["ref"] == "default" else meta["ref"], repo,
+                token=gh_cfg["token"] if gh_cfg else None, source=meta["source"])
         return d
     raise ValueError("repository files are no longer on this host; please upload it again")
 
@@ -488,11 +490,11 @@ def suggested_cwe(tenant: str, repo: str) -> str:
 
 
 def refresh_github_repo(tenant: str, c: dict) -> None:
-    add_git(tenant, f"https://github.com/{c['slug']}", c["branch"], c["repo"], token=c["token"])
+    add_git(tenant, f"https://github.com/{c['slug']}", c["branch"], c["repo"], token=c["token"], source="github")
 
 
 def repo_findings(tenant: str, repo: str) -> list[dict]:
-    """Confirmed findings from the latest scan of each advisory (CWE) for this repository."""
+    """Confirmed findings from the latest scan of each advisory (CWE) for this repository, de-duplicated by file and line."""
     latest: dict[str, dict] = {}
     for k in sorted(store.list_keys(f"tenants/{tenant}/runs/"), key=lambda k: k["LastModified"]):
         if k["Key"].endswith(".json"):
@@ -508,14 +510,20 @@ def repo_findings(tenant: str, repo: str) -> list[dict]:
     return out
 
 
-def connect_github(tenant: str, slug: str, token: str, name: str | None = None, pr_review: bool | None = None,
-                   scan_cwes: list[str] | None = None) -> dict:
+EVERY_OPTIONS = {0, 15, 60, 360, 1440}     # minutes; 0 = off
+
+
+def connect_github(tenant: str, slug: str, token: str | None, pr_review: bool | None = None,
+                   scan_cwes: list[str] | None = None, every_min: int | None = None, auto_fix: bool | None = None) -> dict:
+    """Add (or update) a GitHub repository, public or private, for this customer."""
     slug = slug.strip().removeprefix("https://github.com/").strip("/").removesuffix(".git")
     if not gh.SLUG_RE.match(slug):
-        raise ValueError("repository must look like owner/name")
-    if not gh.TOKEN_RE.match(token.strip()):
-        raise ValueError("that does not look like a GitHub token")
-    token = token.strip()
+        raise ValueError("repository must look like owner/name or https://github.com/owner/name")
+    repo = re.sub(r"[^a-z0-9-]+", "-", slug.split("/")[1].lower()).strip("-")[:41] or "repo"
+    prev = gh.config(tenant, repo) or {}
+    token = (token or "").strip() or prev.get("token") or ""
+    if not gh.TOKEN_RE.match(token):
+        raise ValueError("enter a GitHub token (PAT) for this repository")
     try:
         info = gh.api(token, "GET", f"/repos/{slug}")
         gh.api(token, "GET", f"/repos/{slug}/pulls?state=open&per_page=1")
@@ -523,20 +531,28 @@ def connect_github(tenant: str, slug: str, token: str, name: str | None = None, 
     except gh.GhError as e:
         raise ValueError(str(e)) from None
     defaults = tenants().get(tenant, {}).get("github", {})
-    pr_review = defaults.get("pr_review", True) if pr_review is None else pr_review
-    scan_cwes = [x for x in (scan_cwes if scan_cwes is not None else defaults.get("scan_cwes", [])) if CWE_RE.match(x)][:6]
-    repo = re.sub(r"[^a-z0-9-]+", "-", (name or slug.split("/")[1]).lower()).strip("-")[:41] or "repo"
-    prev = gh.config(tenant) or {}
-    keep = {k: prev[k] for k in ("main_events", "fixes", "rules_pr") if prev.get("slug") == slug and k in prev}
+
+    def pick(v, key, dflt):
+        return v if v is not None else prev.get(key, defaults.get(key, dflt))
+    cwes = [x for x in pick(scan_cwes, "scan_cwes", []) if CWE_RE.match(x)][:6]
+    every = pick(every_min, "every_min", 0)
+    keep = {k: prev[k] for k in ("main_events", "fixes", "rules_pr", "last_assess", "scan_queue", "autofix_left") if k in prev}
     c = {**keep, "slug": slug, "repo": repo, "branch": info["default_branch"], "token": token, "main_sha": head,
-         "private": bool(info.get("private")), "connected": time.time(), "main_events": keep.get("main_events", []),
-         "pr_review": pr_review, "scan_cwes": scan_cwes, "empty": head is None}
-    store.put(f"tenants/{tenant}/github.json", c)      # store first: ensure_repo_local/add_git read the token from here
+         "private": bool(info.get("private")), "connected": prev.get("connected", time.time()),
+         "pr_review": bool(pick(pr_review, "pr_review", False)), "scan_cwes": cwes,
+         "every_min": every if every in EVERY_OPTIONS else 0, "auto_fix": bool(pick(auto_fix, "auto_fix", False)),
+         "empty": head is None}
+    c.setdefault("main_events", [])
+    store.put(gh._key(tenant, repo), c)        # store first: ensure_repo_local/add_git read the token from here
     if head is not None:
         try:
-            add_git(tenant, f"https://github.com/{slug}", info["default_branch"], repo, token=token)
+            refresh_github_repo(tenant, c)
         except Exception:
-            gh.disconnect(tenant)
+            if not prev:
+                gh.disconnect(tenant, repo)
             raise
-    gh.kick(tenant, sys.modules[__name__])
-    return gh.public_view(tenant)
+        if not prev:                           # first connection: rank + verify straight away
+            gh.assess_now(c, "initial", head)
+            store.put(gh._key(tenant, repo), c)
+    gh.kick(tenant, repo, sys.modules[__name__])
+    return {"repo": repo, **gh.public_view(tenant, repo, sys.modules[__name__])}

@@ -65,14 +65,18 @@ class Scan(BaseModel):
 
 class GhConnect(BaseModel):
     repo: str
-    token: str
+    token: str | None = None
     pr_review: bool | None = None
     scan_cwes: list[str] | None = None
+    every_min: int | None = None
+    auto_fix: bool | None = None
 
 
 class GhSettings(BaseModel):
     pr_review: bool
     scan_cwes: list[str]
+    every_min: int = 0
+    auto_fix: bool = False
 
 
 class Proof(BaseModel):
@@ -244,78 +248,107 @@ def _start_github_poller():
     threading.Thread(target=gh.poll_loop, args=(svc,), daemon=True).start()
 
 
+def ghrepo(t: str, repo: str | None) -> str:
+    """The GitHub-connected repository this request is about (the only one if none is named)."""
+    names = gh.repos_of(t)
+    if repo is None and len(names) == 1:
+        return names[0]
+    if not repo or not svc.NAME_RE.match(repo) or repo not in names:
+        raise HTTPException(404, "this repository is not connected to GitHub")
+    return repo
+
+
 @app.get("/api/github")
-def github_status(tenant: str | None = None, s: dict = Depends(me)):
-    return gh.public_view(scope(s, tenant), svc)
+def github_status(repo: str | None = None, tenant: str | None = None, s: dict = Depends(me)):
+    t = scope(s, tenant)
+    if repo is not None and repo not in gh.repos_of(t):
+        return {"connected": False}
+    names = gh.repos_of(t)
+    r = repo or (names[0] if names else None)
+    return gh.public_view(t, r, svc) if r else {"connected": False}
 
 
 @app.post("/api/github/connect")
 def github_connect(body: GhConnect, tenant: str | None = None, s: dict = Depends(me)):
     try:
-        return svc.connect_github(scope(s, tenant), body.repo, body.token, None, body.pr_review, body.scan_cwes)
+        return svc.connect_github(scope(s, tenant), body.repo, body.token, body.pr_review, body.scan_cwes,
+                                  body.every_min, body.auto_fix)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
 @app.post("/api/github/sync")
-def github_sync(tenant: str | None = None, s: dict = Depends(me)):
+def github_sync(repo: str | None = None, tenant: str | None = None, s: dict = Depends(me)):
     t = scope(s, tenant)
-    if not gh.config(t):
-        raise HTTPException(400, "not connected")
-    gh.kick(t, svc)
+    gh.kick(t, ghrepo(t, repo), svc)
     return {"ok": True}
 
 
+def _request(t: str, repo: str | None, what: str) -> dict:
+    r = ghrepo(t, repo)
+    c = gh.config(t, r)
+    c["assess_request"] = what
+    store.put(gh._key(t, r), c)
+    gh.kick(t, r, svc)
+    return {"ok": True}
+
+
+@app.post("/api/github/assess")
+def github_assess(repo: str | None = None, cycle: bool = False, tenant: str | None = None, s: dict = Depends(me)):
+    """Assess now (rank + verify); with cycle=true CodeGuard then fixes and pushes to main, and main is re-assessed."""
+    return _request(scope(s, tenant), repo, "cycle" if cycle else "assess")
+
+
 @app.post("/api/github/install-rules")
-def github_install(tenant: str | None = None, s: dict = Depends(me)):
+def github_install(repo: str | None = None, tenant: str | None = None, s: dict = Depends(me)):
     t = scope(s, tenant)
     try:
-        return gh.install_rules(svc.ROOT, t)
+        return gh.install_rules(svc.ROOT, t, ghrepo(t, repo))
     except gh.GhError as e:
         raise HTTPException(400, str(e))
 
 
 @app.post("/api/github/settings")
-def github_settings(body: GhSettings, tenant: str | None = None, s: dict = Depends(me)):
+def github_settings(body: GhSettings, repo: str | None = None, tenant: str | None = None, s: dict = Depends(me)):
     t = scope(s, tenant)
-    c = gh.config(t)
-    if not c:
-        raise HTTPException(400, "not connected")
+    r = ghrepo(t, repo)
+    c = gh.config(t, r)
     c["pr_review"] = body.pr_review
     c["scan_cwes"] = [x for x in body.scan_cwes if svc.CWE_RE.match(x)][:6]
-    store.put(f"tenants/{t}/github.json", c)
-    return gh.public_view(t, svc)
+    c["every_min"] = body.every_min if body.every_min in svc.EVERY_OPTIONS else 0
+    c["auto_fix"] = body.auto_fix
+    store.put(gh._key(t, r), c)
+    return gh.public_view(t, r, svc)
 
 
 @app.post("/api/github/seed")
-def github_seed(tenant: str | None = None, s: dict = Depends(me)):
+def github_seed(repo: str | None = None, tenant: str | None = None, s: dict = Depends(me)):
     t = scope(s, tenant)
     if not svc.tenants()[t].get("github", {}).get("demo_seed"):
         raise HTTPException(403, "demo code is not enabled for this customer")
     try:
-        return gh.seed_repo(svc.ROOT, t)
+        return gh.seed_repo(svc.ROOT, t, ghrepo(t, repo))
     except gh.GhError as e:
         raise HTTPException(400, str(e))
 
 
 @app.post("/api/github/fix")
-def github_fix(tenant: str | None = None, s: dict = Depends(me)):
+def github_fix(repo: str | None = None, tenant: str | None = None, s: dict = Depends(me)):
     t = scope(s, tenant)
-    c = gh.config(t)
-    if not c:
-        raise HTTPException(400, "not connected")
-    findings = svc.repo_findings(t, c["repo"])
+    r = ghrepo(t, repo)
+    findings = svc.repo_findings(t, r)
     if not findings:
         raise HTTPException(400, "no confirmed findings yet: run the scans first")
     try:
-        return gh.start_fix(svc.ROOT, t, findings, svc.load_model())
+        return gh.start_fix(svc.ROOT, t, r, findings, svc.load_model())
     except gh.GhError as e:
         raise HTTPException(400, str(e))
 
 
 @app.delete("/api/github")
-def github_disconnect(tenant: str | None = None, s: dict = Depends(me)):
-    gh.disconnect(scope(s, tenant))
+def github_disconnect(repo: str | None = None, tenant: str | None = None, s: dict = Depends(me)):
+    t = scope(s, tenant)
+    gh.disconnect(t, ghrepo(t, repo))
     return {"ok": True}
 
 

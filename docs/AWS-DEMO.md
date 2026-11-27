@@ -119,18 +119,19 @@ ZIP upload (60 MB; unsafe paths and symlinks are rejected). Antares ranks files 
 is Python-only. `python scripts/seed_demo_tenants.py --scans` pre-loads one public repo and scan per tenant.
 The CodeGuard proof tab runs `foundry_poc/proof.py`; see `docs/MSSP-OFFERING.md` for the evidence and positioning.
 
-## Change review on a real GitHub repository (PR gate)
+## Add repository -> GitHub (PAT): rank, fix, push, re-assess
 
-Tab **Change review**. The host cannot receive GitHub webhooks (443 is restricted to your IPs), so it polls the repository
-every 45 s (outbound only) and posts back.
+The 4th way to add a repository (after Samples, public Git URL and ZIP). Works with public and private repos; several per customer.
 
-1. Create a repo (public or private) and a fine-grained token for that one repo: Contents RW, Pull requests RW, Commit statuses RW, Metadata R.
-2. Portal -> *Change review* -> enter `owner/repo` and the token. The repo also appears in the left panel.
-3. Open a pull request that adds vulnerable code (e.g. `os.popen("ping " + host)`). Within ~1 minute: inline review comments with
-   one-click `suggestion` fixes, and a commit status `managed-code-security/codeguard` (red when issues are found).
-   Fix it in the PR; the new commit is re-reviewed (status goes green).
-4. Merge it: the new commit on the default branch starts an Antares + Foundry scan of the repo (Exposure scan tab).
-5. *Install CodeGuard rules* opens a PR adding the core + learned rules to `.cursor/rules/`.
+1. Create a fine-grained token for that one repo: Contents RW, Pull requests RW, Commit statuses RW, Metadata R.
+2. Portal -> **Add -> GitHub (PAT)**: repo link, token, how often Foundry re-assesses (never / 15 min / hourly / 6 h / daily),
+   and whether CodeGuard fixes automatically. Antares ranks the files and Foundry verifies straight away.
+3. **Change review** tab (per selected repo): *Assess now* (rank + verify), *Fix & push to main* (CodeGuard + learned rules rewrite the
+   affected files and commit to the default branch), *Run full cycle* (assess, fix, push, re-check), *Settings* (schedule, advisories,
+   auto-fix, PR review, replace token, disconnect). Stage boxes turn blue while running and green when done.
+4. The host cannot receive GitHub webhooks (443 is restricted), so it polls each repo every 45 s (outbound only): a new commit on the
+   default branch re-assesses, a due schedule re-assesses, and an optional PR review comments on pull requests with one-click fixes.
 
-The PR review works for any language (LLM + CodeGuard rules, evidence-gated: a finding must quote an added line). The main-branch
-scan is Python-only (Foundry verification). The token is kept in the tenant's S3 prefix and never returned to the browser.
+Limits: Foundry verification and the automatic fix are Python-only; the PR review works for any language. A fix is committed directly to
+the default branch (no PR) - protect the branch and it will be refused. Auto-fix does at most 2 rounds per assessment. The token is kept
+in the tenant's S3 prefix and never returned to the browser.

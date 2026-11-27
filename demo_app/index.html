@@ -208,12 +208,17 @@ footer.bot{display:flex;align-items:center;gap:14px;padding:8px 24px;background:
 
 <div class="modalbg hidden" id="addm"><div class="modal">
  <h3>Add a repository</h3>
- <div class="seg"><button class="on" data-s="sample">Samples</button><button data-s="git">Public Git URL</button><button data-s="zip">Upload ZIP</button></div>
+ <div class="seg"><button class="on" data-s="sample">Samples</button><button data-s="git">Public Git URL</button><button data-s="zip">Upload ZIP</button><button data-s="github">GitHub (PAT)</button></div>
  <div class="list" id="samplerow"></div>
  <div class="row hidden" id="gitrow"><label>Repository URL (GitHub, GitLab or Bitbucket, public)</label><input class="in" id="gurl" type="url" placeholder="https://github.com/owner/repo">
   <label style="margin-top:6px">Branch or tag (optional)</label><input class="in" id="gref" type="text" placeholder="default branch"></div>
  <div class="row hidden" id="ziprow"><label>ZIP of the repository (max 60 MB)</label><input class="in" id="zfile" type="file" accept=".zip">
   <label style="margin-top:6px">Name</label><input class="in" id="zname" type="text" placeholder="e.g. payments-api"></div>
+ <div class="row hidden" id="ghrow"><label>GitHub repository link (public or private)</label><input class="in" id="arepo" placeholder="https://github.com/owner/repository" autocomplete="off">
+  <label style="margin-top:6px">Personal access token (PAT)</label><input class="in" id="atok" type="password" placeholder="fine-grained token for this one repository" autocomplete="off">
+  <div class="lbl">Permissions: <b>Contents</b>, <b>Pull requests</b>, <b>Commit statuses</b> read &amp; write; <b>Metadata</b> read. Stored server-side, never shown again. Antares ranks the files, Foundry verifies, CodeGuard fixes and pushes to the default branch, and Foundry re-assesses on the schedule below.</div>
+  <label style="margin-top:6px">Re-assess with Foundry</label><select class="in" id="aevery"><option value="0">Only when the repository changes</option><option value="15">Every 15 minutes</option><option value="60">Every hour</option><option value="360">Every 6 hours</option><option value="1440" selected>Every day</option></select>
+  <label style="display:flex;gap:8px;align-items:center;margin-top:6px;font-weight:600"><input type="checkbox" id="aauto"> Fix automatically and push to the default branch</label></div>
  <div class="err" id="aerr"></div>
  <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn sec" id="acancel">Cancel</button><button class="btn go hidden" id="aok">Add repository</button></div>
 </div></div>
@@ -222,13 +227,15 @@ footer.bot{display:flex;align-items:center;gap:14px;padding:8px 24px;background:
  <h3>Settings · GitHub connection</h3>
  <div class="lbl" id="setstate"></div>
  <form id="setform" style="display:flex;flex-direction:column;gap:10px">
-  <div class="row"><label>GitHub repository link</label><input class="in" id="srepo" placeholder="https://github.com/owner/repository" autocomplete="off" required></div>
-  <div class="row"><label>Personal access token (PAT)</label><input class="in" id="stok" type="password" placeholder="fine-grained token for this one repository" autocomplete="off"></div>
+  <div class="row"><label>GitHub repository</label><input class="in" id="srepo" autocomplete="off"></div>
+  <div class="row"><label>Personal access token (PAT)</label><input class="in" id="stok" type="password" placeholder="leave blank to keep the current token" autocomplete="off"></div>
   <div class="lbl">Token permissions: <b>Contents</b>, <b>Pull requests</b> and <b>Commit statuses</b> read &amp; write; <b>Metadata</b> read. It is stored server-side and never shown again. GitHub cannot reach this demo, so the portal checks the repository every 45 s (outbound only).</div>
-  <div class="row"><label>Scan these advisories whenever main changes (comma-separated CWE ids)</label><input class="in" id="scwes" placeholder="CWE-78, CWE-89, CWE-502"></div>
+  <div class="row"><label>Foundry re-assessment</label><select class="in" id="severy"><option value="0">Only when the repository changes</option><option value="15">Every 15 minutes</option><option value="60">Every hour</option><option value="360">Every 6 hours</option><option value="1440">Every day</option></select></div>
+  <div class="row"><label>Advisories to assess (comma-separated CWE ids; blank = CWE-78, CWE-89, CWE-502)</label><input class="in" id="scwes" placeholder="CWE-78, CWE-89, CWE-502"></div>
+  <label style="display:flex;gap:8px;align-items:center;font-weight:600;font-size:.8rem"><input type="checkbox" id="sauto"> Fix automatically and push to the default branch (after each assessment, at most 2 rounds)</label>
   <label style="display:flex;gap:8px;align-items:center;font-weight:600;font-size:.8rem"><input type="checkbox" id="spr"> Review pull requests with CodeGuard (the "code evaluation on modified changes" stage)</label>
   <div class="err" id="serr"></div>
-  <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn sec" id="sclose">Close</button><button type="button" class="btn sec hidden" id="soff">Disconnect</button><button class="btn go" id="sok">Connect</button></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn sec" id="sclose">Close</button><button type="button" class="btn sec" id="soff">Disconnect</button><button class="btn go" id="sok">Update</button></div>
  </form>
 </div></div>
 
@@ -395,26 +402,28 @@ function drawProof(){const el=$('pout');if(!el)return;const P=PROOF;
 
 
 /* ---------- settings (GitHub) ---------- */
+const EVERY={0:'only when the repository changes',15:'every 15 minutes',60:'every hour',360:'every 6 hours',1440:'every day'};
 async function openSettings(){
-  await loadGh();const g=GH||{},hint=ME.tenants[tenant]?.github||{};
-  $('setstate').innerHTML=g.connected?`Connected to <b style="color:var(--ink)">${esc(g.slug)}</b> · branch ${esc(g.branch)} · token ${esc(g.token_hint)}${g.empty?' · repository is empty (waiting for the first commit)':''}. Leave the token blank to keep it and only change the options below.`:'Not connected.';
-  $('srepo').value=g.connected?'https://github.com/'+g.slug:(hint.repo_hint||'');
-  $('stok').value='';$('serr').textContent='';
-  $('scwes').value=(g.connected?g.scan_cwes:hint.scan_cwes||[]).join(', ');
-  $('spr').checked=g.connected?g.pr_review:(hint.pr_review??true);
-  $('sok').textContent=g.connected?'Update':'Connect';$('stok').required=!g.connected;$('soff').classList.toggle('hidden',!g.connected);
+  await loadGh();const g=GH||{};$('serr').textContent='';
+  if(!g.connected){$('setstate').innerHTML='This repository was not added with <b>GitHub (PAT)</b>, so there are no GitHub settings for it. Use <b>Add → GitHub (PAT)</b> to connect a repository.';$('setform').classList.add('hidden');$('setm').classList.remove('hidden');return}
+  $('setform').classList.remove('hidden');
+  $('setstate').innerHTML=`<b style="color:var(--ink)">${esc(g.slug)}</b> (${g.private?'private':'public'}) · branch ${esc(g.branch)} · token ${esc(g.token_hint)}. Leave the token blank to keep it.`;
+  $('srepo').value='https://github.com/'+g.slug;$('srepo').disabled=true;$('stok').value='';
+  $('scwes').value=(g.scan_cwes||[]).join(', ');$('spr').checked=!!g.pr_review;$('severy').value=String(g.every_min||0);$('sauto').checked=!!g.auto_fix;
   $('setm').classList.remove('hidden');
 }
 $('setbtn').onclick=openSettings;$('sclose').onclick=()=>$('setm').classList.add('hidden');
-$('soff').onclick=async()=>{if(confirm('Disconnect this repository? Reviews already posted stay on GitHub.')){await api('/api/github',{method:'DELETE'});GH=null;$('setm').classList.add('hidden');if(tab==='gh')renderGh()}};
-$('setform').onsubmit=async e=>{e.preventDefault();$('serr').textContent='';const b=$('sok');b.disabled=true;b.textContent='Connecting…';
-  try{if(GH?.connected&&!$('stok').value){await api('/api/github/settings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pr_review:$('spr').checked,scan_cwes:$('scwes').value.split(/[,\s]+/).filter(Boolean).map(x=>x.toUpperCase())})});$('setm').classList.add('hidden');await loadGh();if(tab==='gh')drawGh();return}
-    await api('/api/github/connect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({repo:$('srepo').value,token:$('stok').value,pr_review:$('spr').checked,scan_cwes:$('scwes').value.split(/[,\s]+/).filter(Boolean).map(x=>x.toUpperCase())})});
-    $('setm').classList.add('hidden');repos=await api('/api/repos');drawRepos();if(tab==='gh')renderGh()}
-  catch(x){$('serr').textContent=x.message}finally{b.disabled=false;b.textContent=GH?.connected?'Update':'Connect'}};
+$('soff').onclick=async()=>{if(confirm('Disconnect this repository from GitHub? The repository stays in the list; reviews already posted stay on GitHub.')){await api('/api/github?repo='+encodeURIComponent(repo),{method:'DELETE'});GH=null;$('setm').classList.add('hidden');repos=await api('/api/repos');drawRepos();if(tab==='gh')renderGh()}};
+$('setform').onsubmit=async e=>{e.preventDefault();$('serr').textContent='';const b=$('sok');b.disabled=true;b.textContent='Saving…';
+  const cwes=$('scwes').value.split(/[,\s]+/).filter(Boolean).map(x=>x.toUpperCase()),h={'content-type':'application/json'};
+  try{if($('stok').value)await api('/api/github/connect',{method:'POST',headers:h,body:JSON.stringify({repo:$('srepo').value,token:$('stok').value,pr_review:$('spr').checked,scan_cwes:cwes,every_min:+$('severy').value,auto_fix:$('sauto').checked})});
+    else await api('/api/github/settings?repo='+encodeURIComponent(repo),{method:'POST',headers:h,body:JSON.stringify({pr_review:$('spr').checked,scan_cwes:cwes,every_min:+$('severy').value,auto_fix:$('sauto').checked})});
+    $('setm').classList.add('hidden');await loadGh();if(tab==='gh')drawGh()}
+  catch(x){$('serr').textContent=x.message}finally{b.disabled=false;b.textContent='Update'}};
 
 /* ---------- change review (GitHub) ---------- */
 const ago=t=>{if(!t)return '—';const s=Math.max(0,Date.now()/1000-t);return s<90?Math.round(s)+'s ago':s<5400?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago'};
+const nextIn=g=>{const s=(g.last_assess||0)+g.every_min*60-Date.now()/1000;return s<=0?'due':s<5400?Math.max(1,Math.round(s/60))+' min':Math.round(s/3600)+' h'};
 async function renderGh(){
   $('pane').innerHTML='<div class="empty">Loading…</div>';
   await loadGh();drawGh();
@@ -422,7 +431,7 @@ async function renderGh(){
 }
 function ghBusy(){return !!(GH&&(GH.polling||GH.fixing||GH.scan_job||(GH.queue||[]).length))}
 function ghTick(){clearTimeout(GHT);GHT=setTimeout(async()=>{if(tab!=='gh')return;if($('setm').classList.contains('hidden')){await loadGh();drawGh()}ghTick()},ghBusy()?2500:8000)}
-async function loadGh(){try{GH=await api('/api/github')}catch(e){GH={connected:false}}}
+async function loadGh(){try{GH=repo?await api('/api/github?repo='+encodeURIComponent(repo)):{connected:false}}catch(e){GH={connected:false}}}
 function pipeStrip(){
   const g=GH||{},c=g.connected,scans=g.scans||[],rv=(g.reviews||[])[0],fx=(g.fixes||[])[0];
   const total=g.total_findings??0,busy=!!(g.scan_job||(g.queue||[]).length);
@@ -441,7 +450,7 @@ function pipeStrip(){
    ${box(!c?'idle':g.polling?'run':'done','Git','Push · pull request',c?(g.polling?'checking GitHub…':esc(g.slug)):'connect a repository')}${ar}
    ${pr}${ar}
    ${box(!c?'idle':'done','Git','Merge to main',c?`branch <b>${esc(g.branch)}</b> @ ${esc(g.main_sha)}`:'—')}${ar}
-   ${box(busy?'run':after?'done':scans.length&&!fx?'done':'idle','Antares + Foundry','Existing code review',after?`after the fix: <b>${total}</b> findings (was ${fx.before})`:busy?(fx?'re-checking main after the fix…':scanTxt):scans.length?`${total} findings on main`:'runs when main changes')}</div>
+   ${box(busy?'run':after?'done':scans.length&&!fx?'done':'idle','Antares + Foundry','Existing code review'+(g.every_min?' (scheduled)':''),(after?`after the fix: <b>${total}</b> findings (was ${fx.before})`:busy?(fx?'re-checking main after the fix…':scanTxt):scans.length?`${total} findings on main`:'runs when main changes')+(g.every_min?`<br><i>re-assessed ${esc(EVERY[g.every_min])}</i>`:''))}</div>
    <div class="ploop">Fix the code from the security results → push → merge to main → re-checked automatically · confirmed findings become new rules</div>`;
 }
 function drawGh(){
@@ -449,9 +458,9 @@ function drawGh(){
     const head=`<div class="say" style="margin:0"><b>Say this</b>This is the whole lifecycle on a real repository. When a developer opens a <em>pull request</em>, CodeGuard reviews the changed lines against the security rules and comments on the exact lines with one-click fixes. When the PR is merged, <em>Antares and Foundry re-scan main</em>. What Foundry confirms becomes new rules that go back to the developers' assistants.</div>`;
   if(!GH?.connected){
     $('pane').innerHTML=head+`<div id="pipe">${pipeStrip()}</div>
-     <div class="card"><div class="cbody"><div class="cname">No repository connected yet</div><div class="lbl">Add the GitHub link and a token in Settings (the gear, top right).</div>
-      <button class="btn go" id="gostg" style="align-self:flex-start">${ico('cog')}Open settings</button></div></div>`;
-    $('gostg').onclick=openSettings;
+     <div class="card"><div class="cbody"><div class="cname">${repo?esc(repo)+' is not connected to GitHub':'No repository selected'}</div><div class="lbl">Add a repository with a GitHub link and a token (public or private). Antares ranks its files, Foundry verifies, CodeGuard fixes and pushes to the default branch, and Foundry re-assesses on a schedule.</div>
+      <button class="btn go" id="gostg" style="align-self:flex-start">${ico('branch')}Add a GitHub repository</button></div></div>`;
+    $('gostg').onclick=()=>openAdd('github');
     return}
   const rv=GH.reviews||[];if(GHSEL&&!rv.find(r=>r.pr+'-'+r.sha===GHSEL))GHSEL=null;
   const cur=rv.find(r=>r.pr+'-'+r.sha===GHSEL)||rv[0];
@@ -463,17 +472,20 @@ function drawGh(){
      ${cur.status_error?`<div class="lbl" style="color:#b45309">${esc(cur.status_error)}</div>`:''}<div class="lbl">${cur.files} file(s) checked against ${cur.rules} rules${cur.skipped?` · ${cur.skipped} skipped`:''}. <a href="${esc(cur.url)}" target="_blank" rel="noopener">Open PR #${cur.pr} on GitHub</a></div>
      ${(cur.findings||[]).map(f=>`<div class="card" style="padding:10px 12px;gap:6px"><div>${sev(f)} <b>${esc(f.cwe)}</b> ${esc(f.title)}</div><div class="lbl">${esc(f.file)}:${f.line}</div><pre class="q" style="max-height:70px">${esc(f.quote)}</pre><div class="lbl">${esc(f.why)}</div>${f.fix?`<div class="lbl" style="color:var(--ink)">Suggested fix (posted as a one-click suggestion on the PR):</div><pre class="q" style="max-height:90px">${esc(f.fix)}</pre>`:''}</div>`).join('')||'<div class="lbl">No issues in this change.</div>'}`):'<div class="empty">Open a pull request on the repository.<br>It is picked up within a minute.</div>';
   $('pane').innerHTML=head+`<div id="pipe">${pipeStrip()}</div>
-   <div class="bar2"><span class="lbl">Connected: <b style="color:var(--ink)">${esc(GH.slug)}</b> · branch ${esc(GH.branch)} · token ${esc(GH.token_hint)} · checked ${ago(GH.last_poll)}${GH.last_error?` · <span style="color:#dc2626">${esc(GH.last_error)}</span>`:''}</span><span style="flex:1"></span>
-    <button class="btn sec sm" id="ghsync">${ico('play')}Check now</button><button class="btn sec sm" id="ghfix" ${GH.fixing?'disabled':''}>${ico('shield')}Fix code from findings</button><button class="btn sec sm" id="ghoff">Disconnect</button></div>
+   <div class="bar2"><span class="lbl">Connected: <b style="color:var(--ink)">${esc(GH.slug)}</b> (${GH.private?'private':'public'}) · branch ${esc(GH.branch)} · Foundry re-assesses ${esc(EVERY[GH.every_min||0])}${GH.every_min?` (next ${nextIn(GH)})`:''}${GH.auto_fix?' · auto-fix on':''} · checked ${ago(GH.last_poll)}${GH.last_error?` · <span style="color:#dc2626">${esc(GH.last_error)}</span>`:''}</span><span style="flex:1"></span>
+    <button class="btn sec sm" id="ghsync">${ico('play')}Check now</button><button class="btn sec sm" id="ghassess">${ico('search')}Assess now</button><button class="btn sec sm" id="ghfix" ${GH.fixing?'disabled':''}>${ico('shield')}Fix &amp; push to ${esc(GH.branch)}</button><button class="btn go sm" id="ghcycle">${ico('play')}Run full cycle</button><button class="btn sec sm" id="ghoff">Settings</button></div>
    <div style="display:grid;grid-template-columns:minmax(300px,1fr) minmax(320px,1.3fr);gap:14px;flex:1;min-height:0">
     <div class="card scroll"><table class="rv"><tr><th>Pull request</th><th>CodeGuard</th><th>Findings</th><th>When</th></tr>${rows||`<tr><td colspan="4" class="lbl">${GH.pr_review===false?'Pull request review is off for this customer (Settings).':'No pull requests reviewed yet.'}</td></tr>`}</table></div>
     <div class="card scroll"><div class="cbody" style="gap:8px">${det}</div></div></div>`;
   document.querySelectorAll('.rv tr.r').forEach(t=>t.onclick=()=>{GHSEL=t.dataset.k;drawGh()});
-  $('ghsync').onclick=async()=>{GH.polling=true;drawGh();ghTick();await api('/api/github/sync',{method:'POST'});setStatus('Checking GitHub','looking for new pull requests and commits',true)};
-  if($('ghinst'))$('ghinst').onclick=async()=>{const b=$('ghinst');b.disabled=true;try{const r=await api('/api/github/install-rules',{method:'POST'});setStatus('Rules PR opened',r.rules+' rules · PR #'+r.number,true);window.open(r.url,'_blank','noopener')}catch(e){setStatus('Could not open the PR',e.message,false)}b.disabled=false};
-  $('ghoff').onclick=openSettings;$('ghoff').textContent='Settings';
-  if($('ghseed'))$('ghseed').onclick=async()=>{const b=$('ghseed');b.disabled=true;setStatus('Pushing demo code','committing to '+GH.branch,true);try{const r=await api('/api/github/seed',{method:'POST'});setStatus('Demo code pushed',r.files.length+' files to '+r.branch+'. The scans start within a minute.',true)}catch(e){setStatus('Could not push',e.message,false)}b.disabled=false};
-  $('ghfix').onclick=async()=>{if(!confirm('Rewrite the files that have confirmed findings, using the CodeGuard + learned rules, and commit the fixes directly to '+GH.branch+'? (No pull request, so no PR review.)'))return;const b=$('ghfix');b.disabled=true;try{await api('/api/github/fix',{method:'POST'});GH.fixing={step:'starting',started:Date.now()/1000};drawGh();ghTick();setStatus('Fixing code','rewriting the affected files; main will move and re-scan automatically',true)}catch(e){setStatus('Could not fix',e.message,false)}b.disabled=false};
+  $('ghsync').onclick=async()=>{GH.polling=true;drawGh();ghTick();await api('/api/github/sync?repo='+encodeURIComponent(repo),{method:'POST'});setStatus('Checking GitHub','looking for new pull requests and commits',true)};
+  if($('ghinst'))$('ghinst').onclick=async()=>{const b=$('ghinst');b.disabled=true;try{const r=await api('/api/github/install-rules?repo='+encodeURIComponent(repo),{method:'POST'});setStatus('Rules PR opened',r.rules+' rules · PR #'+r.number,true);window.open(r.url,'_blank','noopener')}catch(e){setStatus('Could not open the PR',e.message,false)}b.disabled=false};
+  $('ghoff').onclick=openSettings;
+  const assess=async cycle=>{GH.queue=[...(GH.queue||[]),'…'];drawGh();ghTick();try{await api('/api/github/assess?repo='+encodeURIComponent(repo)+(cycle?'&cycle=true':''),{method:'POST'});setStatus(cycle?'Full cycle started':'Assessment started',cycle?'rank, verify, fix, push to main, re-assess':'Antares ranks, Foundry verifies',true)}catch(e){setStatus('Could not start',e.message,false)}};
+  $('ghassess').onclick=()=>assess(false);
+  $('ghcycle').onclick=()=>{if(confirm('Run the full cycle? Antares ranks, Foundry verifies, then CodeGuard rewrites the affected files and commits the fixes directly to '+GH.branch+', and Foundry re-checks it.'))assess(true)};
+  if($('ghseed'))$('ghseed').onclick=async()=>{const b=$('ghseed');b.disabled=true;setStatus('Pushing demo code','committing to '+GH.branch,true);try{const r=await api('/api/github/seed?repo='+encodeURIComponent(repo),{method:'POST'});setStatus('Demo code pushed',r.files.length+' files to '+r.branch+'. The scans start within a minute.',true)}catch(e){setStatus('Could not push',e.message,false)}b.disabled=false};
+  $('ghfix').onclick=async()=>{if(!confirm('Rewrite the files that have confirmed findings, using the CodeGuard + learned rules, and commit the fixes directly to '+GH.branch+'?'))return;const b=$('ghfix');b.disabled=true;try{await api('/api/github/fix?repo='+encodeURIComponent(repo),{method:'POST'});GH.fixing={step:'starting',started:Date.now()/1000};drawGh();ghTick();setStatus('Fixing code','rewriting the affected files; main will move and re-scan automatically',true)}catch(e){setStatus('Could not fix',e.message,false)}b.disabled=false};
 }
 
 /* ---------- portfolio ---------- */
@@ -535,7 +547,7 @@ async function poll(){
 let mode='sample',SAMPLES=[];
 $('addbtn').onclick=()=>openAdd('sample');
 $('acancel').onclick=()=>$('addm').classList.add('hidden');
-function setMode(m){mode=m;document.querySelectorAll('.seg button').forEach(x=>x.classList.toggle('on',x.dataset.s===m));$('samplerow').classList.toggle('hidden',m!=='sample');$('gitrow').classList.toggle('hidden',m!=='git');$('ziprow').classList.toggle('hidden',m!=='zip');$('aok').classList.toggle('hidden',m==='sample')}
+function setMode(m){mode=m;document.querySelectorAll('.seg button').forEach(x=>x.classList.toggle('on',x.dataset.s===m));$('samplerow').classList.toggle('hidden',m!=='sample');$('gitrow').classList.toggle('hidden',m!=='git');$('ziprow').classList.toggle('hidden',m!=='zip');$('ghrow').classList.toggle('hidden',m!=='github');$('aok').classList.toggle('hidden',m==='sample')}
 document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>setMode(b.dataset.s));
 async function openAdd(m){$('aerr').textContent='';$('addm').classList.remove('hidden');setMode(m||'sample');
   if(!SAMPLES.length){try{SAMPLES=await api('/api/samples')}catch(e){}}
@@ -547,8 +559,10 @@ async function openAdd(m){$('aerr').textContent='';$('addm').classList.remove('h
       $('addm').classList.add('hidden');repos=await api('/api/repos');tab='scan';await selectRepo(m.name)}
     catch(e){$('aerr').textContent=e.message;document.querySelectorAll('#samplerow button').forEach(x=>x.disabled=false);b.textContent='Use'}})}
 $('aok').onclick=async()=>{
-  $('aerr').textContent='';$('aok').disabled=true;$('aok').textContent='Adding… (cloning can take a minute)';
+  $('aerr').textContent='';$('aok').disabled=true;$('aok').textContent=mode==='github'?'Connecting…':'Adding… (cloning can take a minute)';
   try{
+    if(mode==='github'){const r=await api('/api/github/connect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({repo:$('arepo').value,token:$('atok').value,every_min:+$('aevery').value,auto_fix:$('aauto').checked})});$('atok').value='';
+      $('addm').classList.add('hidden');repos=await api('/api/repos');tab='gh';await selectRepo(r.repo);$('aok').disabled=false;$('aok').textContent='Add repository';return}
     if(mode==='git')await api('/api/repos/git',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:$('gurl').value,ref:$('gref').value||null})});
     else{const f=$('zfile').files[0];if(!f)throw new Error('choose a ZIP file');const fd=new FormData();fd.append('file',f);fd.append('name',$('zname').value||f.name.replace(/\.zip$/i,''));await api('/api/repos/zip',{method:'POST',body:fd})}
     $('addm').classList.add('hidden');repos=await api('/api/repos');repo=repos.sort((a,b)=>b.added-a.added)[0].name;await selectRepo(repo);
