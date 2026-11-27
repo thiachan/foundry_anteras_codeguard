@@ -240,7 +240,7 @@ def run(run_id: str, tenant: str | None = None, s: dict = Depends(me)):
 def latest(kind: str, tenant: str | None = None, repo: str | None = None, s: dict = Depends(me)):
     t = scope(s, tenant)
     if kind == "proofs":
-        return svc.latest(t, "proofs")
+        return svc.latest_proof(t, repo)
     if kind == "runs" and repo:
         meta = store.get(f"tenants/{t}/repos/{repo}/meta.json") or {}
         lr = meta.get("last_run")

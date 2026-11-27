@@ -528,7 +528,7 @@ def start_proof(tenant: str, cwe: str, assistant: str, run_id: str | None = None
         raise RuntimeError("a proof is already running; try again in a few minutes")
     job = {"id": uuid.uuid4().hex[:8], "kind": "proof", "tenant": tenant, "cwe": cwe, "assistant": assistant,
            "status": "running", "step": "generating code with and without rules", "started": time.time(), "finished": None,
-           "source": source}
+           "source": source, "repo": (source or {}).get("repo") or repo}
     JOBS[job["id"]] = job
     threading.Thread(target=_run_proof, args=(job,), daemon=True).start()
     return job
@@ -559,6 +559,7 @@ def _run_proof(job: dict) -> None:
                         task_ids=None if custom else SCENARIOS[job["cwe"]]["tasks"], extra_rules=extra,
                         custom_tasks=custom, progress=lambda s: job.__setitem__("step", s))
         res["source"] = job.get("source")
+        res["repo"] = job.get("repo")
         res["assistant_label"] = ASSISTANTS[job["assistant"]]
         res["tenant_rules"] = [p.name for p in extra]
         res["id"] = job["id"]
@@ -576,6 +577,19 @@ def latest(tenant: str, kind: str) -> dict | None:
     keys = sorted(store.list_keys(f"tenants/{tenant}/{kind}/"), key=lambda k: k["LastModified"])
     keys = [k for k in keys if k["Key"].endswith(".json")]
     return store.get(keys[-1]["Key"]) if keys else None
+
+
+def latest_proof(tenant: str, repo: str | None) -> dict | None:
+    """Newest proof that was run for this repository (proofs saved before repos were recorded are not shown)."""
+    if not repo:
+        return None
+    keys = sorted((k for k in store.list_keys(f"tenants/{tenant}/proofs/") if k["Key"].endswith(".json")),
+                  key=lambda k: k["LastModified"], reverse=True)[:30]
+    for k in keys:
+        p = store.get(k["Key"])
+        if p and (p.get("repo") or (p.get("source") or {}).get("repo")) == repo:
+            return p
+    return None
 
 
 def rule_pack(tenant: str) -> list[dict]:
