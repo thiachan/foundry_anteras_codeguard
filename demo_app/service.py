@@ -347,6 +347,7 @@ def _run_scan(job: dict) -> None:
                         store.upload_file(str(f), f"tenants/{t}/rules/{sub}/{f.name}")
                         published.append(f"{sub}/{f.name}")
         doc = _result_doc(job, run_dir, log_text=Path(job["log_path"]).read_text())
+        doc["snapshots"] = _snapshots(t, repo, doc["findings"])       # the files as scanned, for "original vs fixed"
         doc["rules_published"] = published
         store.put(f"tenants/{t}/runs/{job['id']}.json", doc)
         meta = store.get(_meta_key(t, repo)) or {}
@@ -366,6 +367,30 @@ def _run_scan(job: dict) -> None:
         job["step"] = None
         log.close()
         SCAN_LOCK.release()
+
+
+def _snapshots(tenant: str, repo: str, findings: list[dict]) -> dict:
+    base = _repo_dir(tenant, repo).resolve()
+    out, total = {}, 0
+    for f in findings:
+        if f.get("verdict") != "true-positive" or f["file"] in out:
+            continue
+        try:
+            p = (base / f["file"]).resolve()
+            if base not in p.parents or not p.is_file():
+                continue
+            txt = p.read_text("utf-8", "replace")
+        except OSError:
+            continue
+        if len(txt) <= 60_000 and total + len(txt) <= 400_000:
+            out[f["file"]] = txt
+            total += len(txt)
+    return out
+
+
+def public_run(d: dict | None) -> dict | None:
+    """Run documents go to the browser without the stored file snapshots."""
+    return {k: v for k, v in d.items() if k != "snapshots"} if d else d
 
 
 def _result_doc(job: dict, run_dir: Path, log_text: str) -> dict:
@@ -560,6 +585,9 @@ def _run_proof(job: dict) -> None:
                         custom_tasks=custom, progress=lambda s: job.__setitem__("step", s))
         res["source"] = job.get("source")
         res["repo"] = job.get("repo")
+        if job.get("source"):
+            job["step"] = "fixing the original file for this finding"
+            res["fix_preview"] = make_fix_preview(t, job["source"]["repo"], job["source"]["finding"])
         res["assistant_label"] = ASSISTANTS[job["assistant"]]
         res["tenant_rules"] = [p.name for p in extra]
         res["id"] = job["id"]
@@ -590,6 +618,49 @@ def latest_proof(tenant: str, repo: str | None) -> dict | None:
         if p and (p.get("repo") or (p.get("source") or {}).get("repo")) == repo:
             return p
     return None
+
+
+def find_original(tenant: str, repo: str, finding: dict) -> tuple[str | None, str | None]:
+    """The file as it was when the finding was reported: scan-time snapshot, else the repo copy, else a bundled sample."""
+    path = finding["file"]
+    quote = (((finding.get("evidence") or {}).get("quote")) or "").strip().split("\n")[0].strip()
+
+    def has(txt: str) -> bool:
+        return not quote or quote in txt
+    keys = sorted((k for k in store.list_keys(f"tenants/{tenant}/runs/") if k["Key"].endswith(".json")),
+                  key=lambda k: k["LastModified"], reverse=True)[:60]
+    for k in keys:
+        r = store.get(k["Key"])
+        snap = ((r or {}).get("snapshots") or {}).get(path) if r and r.get("repo") == repo else None
+        if snap and has(snap):
+            return snap, "the snapshot taken when it was scanned"
+    base = _repo_dir(tenant, repo).resolve()
+    try:
+        p = (base / path).resolve()
+        if base in p.parents and p.is_file() and has(p.read_text("utf-8", "replace")):
+            return p.read_text("utf-8", "replace"), "the repository copy"
+    except OSError:
+        pass
+    for d in sorted((ROOT / "samples").iterdir()):
+        f = d / path
+        if d.is_dir() and f.is_file() and has(f.read_text("utf-8", "replace")):
+            return f.read_text("utf-8", "replace"), "the original sample code"
+    return None, None
+
+
+def make_fix_preview(tenant: str, repo: str, finding: dict) -> dict:
+    """Original file vs the same file fixed for THIS finding (CodeGuard + learned rules in context). Nothing is pushed."""
+    base = {"file": finding["file"], "line": finding["line"], "class": finding["class"], "title": finding.get("title"),
+            "quote": ((finding.get("evidence") or {}).get("quote")) or ""}
+    orig, how = find_original(tenant, repo, finding)
+    if orig is None:
+        return {**base, "original": None, "fixed": None,
+                "note": "The original file is no longer available (the repository was changed before it was saved)."}
+    try:
+        fixed = gh.fix_one(ROOT, tenant, load_model(), finding["file"], orig, [finding])
+    except Exception as e:  # noqa: BLE001
+        return {**base, "original": orig, "fixed": None, "original_source": how, "note": f"Could not produce a fix: {str(e)[:120]}"}
+    return {**base, "original": orig, "fixed": fixed, "original_source": how}
 
 
 def proof_index(tenant: str, repo: str) -> list[dict]:

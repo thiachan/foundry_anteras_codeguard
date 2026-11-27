@@ -532,6 +532,29 @@ prefer the standard safe API (parameterized queries, no shell, safe loaders, all
 Return the COMPLETE fixed file in a single ```python block and nothing else."""
 
 
+def fix_one(root: Path, tenant: str, model: str, path: str, old: str, findings: list[dict], rules: str | None = None) -> str:
+    """Rewrite one file so the given findings are fixed, with CodeGuard + learned rules in context. Returns the new text."""
+    import ast
+    from foundry_poc.llm import BedrockBackend
+    rules = rules if rules is not None else _rules_text(root, tenant, root / ".scratch" / f"fix-{tenant}")[0]
+    todo = "\n".join(f"- line {f['line']}: {f['title']} ({f['class']})\n    {(f.get('evidence') or {}).get('quote') or ''}"
+                     for f in findings)
+    text = ""
+    for mid in (model, "global.anthropic.claude-sonnet-4-6"):
+        text, _u = BedrockBackend(mid, root / ".scratch", honor_env=False).complete(
+            f"File: {path}\n\nFindings to fix:\n{todo}\n\nCurrent file:\n```python\n{old}\n```", system=FIX_SYSTEM + "\n" + rules)
+        if text.strip():
+            break
+    m = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
+    new = (m.group(1) if m else "").strip() + "\n"
+    if path.endswith(".py"):
+        try:
+            ast.parse(new)
+        except SyntaxError:
+            raise GhError("the rewrite did not parse") from None
+    return new
+
+
 def fix_code(root: Path, tenant: str, repo: str, findings: list[dict], model: str, progress: Any = None) -> dict:
     """'Fix the code based on security evaluation results': rewrite each affected file with the rules in context
     and commit to the default branch (the PR evaluation stage is skipped for this flow)."""

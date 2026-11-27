@@ -204,6 +204,20 @@ def proof_one(proof_id: str, tenant: str | None = None, s: dict = Depends(me)):
     return d
 
 
+@app.post("/api/proofs/{proof_id}/fix-preview")
+def proof_fix_preview(proof_id: str, tenant: str | None = None, s: dict = Depends(me)):
+    """Original file vs fixed file for the finding a stored proof was built from (for proofs saved before this existed)."""
+    t = scope(s, tenant)
+    if not re.fullmatch(r"[0-9a-f]{8}", proof_id):
+        raise HTTPException(404)
+    d = store.get(f"tenants/{t}/proofs/{proof_id}.json")
+    if not d or not d.get("source"):
+        raise HTTPException(404)
+    d["fix_preview"] = svc.make_fix_preview(t, d["source"]["repo"], d["source"]["finding"])
+    store.put(f"tenants/{t}/proofs/{proof_id}.json", d)
+    return d["fix_preview"]
+
+
 @app.post("/api/scan-all")
 def scan_all(body: ScanAll, tenant: str | None = None, s: dict = Depends(me)):
     try:
@@ -236,7 +250,7 @@ def job(job_id: str, s: dict = Depends(me)):
     out = {k: v for k, v in j.items() if k != "log_path"}
     out["log"] = log
     if j["kind"] == "scan" and j["status"] == "done":
-        out["result"] = store.get(f"tenants/{j['tenant']}/runs/{j['id']}.json")
+        out["result"] = svc.public_run(store.get(f"tenants/{j['tenant']}/runs/{j['id']}.json"))
     if j["kind"] == "scanall" and j["status"] == "done":
         out["result"] = svc.combined_run(j["tenant"], j["repo"])
     if j["kind"] == "proof" and j["status"] == "done":
@@ -249,7 +263,7 @@ def run(run_id: str, tenant: str | None = None, s: dict = Depends(me)):
     d = store.get(f"tenants/{scope(s, tenant)}/runs/{run_id}.json")
     if not d:
         raise HTTPException(404)
-    return d
+    return svc.public_run(d)
 
 
 @app.get("/api/latest")
@@ -262,7 +276,7 @@ def latest(kind: str, tenant: str | None = None, repo: str | None = None, s: dic
         lr = meta.get("last_run")
         if lr and lr["id"] == "combined":
             return svc.combined_run(t, repo)
-        return store.get(f"tenants/{t}/runs/{lr['id']}.json") if lr else None
+        return svc.public_run(store.get(f"tenants/{t}/runs/{lr['id']}.json")) if lr else None
     raise HTTPException(400)
 
 
