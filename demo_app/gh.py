@@ -110,7 +110,15 @@ def public_view(tenant: str, repo: str | None, svc: Any = None) -> dict:
         core = len(list((svc.ROOT / "vendor" / "codeguard" / CODEGUARD_VERSION / "rules").glob("*.mdc")))
     extra = {"scans": _scan_summary(tenant, c["repo"]), "scan_job": job, "fixing": FIXING.get(f"{tenant}/{repo}"),
              "core_rules": core, "rules_pr": c.get("rules_pr"),
-             "total_findings": len(svc.repo_findings(tenant, c["repo"])) if svc else 0}
+             "total_findings": 0, "findings": []}
+    if svc:
+        order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+        fs = sorted(svc.repo_findings(tenant, c["repo"]),
+                    key=lambda f: (order.get(f.get("severity"), 4), f["file"], f["line"]))
+        extra["total_findings"] = len(fs)
+        extra["findings"] = [{"file": f["file"], "line": f["line"], "class": f["class"], "severity": f.get("severity"),
+                              "title": f.get("title"), "quote": ((f.get("evidence") or {}).get("quote") or "")[:300]}
+                             for f in fs[:60]]
     return {**extra, "connected": True, "slug": c["slug"], "repo": c["repo"], "branch": c["branch"],
             "token_hint": "…" + c["token"][-4:], "main_sha": (c.get("main_sha") or "")[:7], "empty": bool(c.get("empty")),
             "pr_review": c.get("pr_review", True), "scan_cwes": c.get("scan_cwes") or [],
