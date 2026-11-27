@@ -291,7 +291,7 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ico=n=>`<svg class="i"><use href="#${n}"/></svg>`;
 const CWES={'CWE-78':'OS command injection','CWE-89':'SQL injection','CWE-94':'Code injection','CWE-502':'Unsafe deserialization','CWE-918':'SSRF','CWE-22':'Path traversal','CWE-798':'Hardcoded secret','CWE-113':'HTTP header injection','CWE-79':'Cross-site scripting','CWE-611':'XXE','CWE-434':'Unrestricted upload','CWE-287':'Improper authentication','CWE-862':'Missing authorization','CWE-346':'Origin validation error','CWE-352':'CSRF'};
-let GHT=null,GH=null,GHSEL=null,GHTAB='hist',ME=null,tenant=null,repos=[],repo=null,tab='scan',job=null,timer=null,SCAN=null,PROOF=null,RULES=[],sel=null,PORT=null;
+let PROOFS=[],GHT=null,GH=null,GHSEL=null,GHTAB='hist',ME=null,tenant=null,repos=[],repo=null,tab='scan',job=null,timer=null,SCAN=null,PROOF=null,RULES=[],sel=null,PORT=null;
 
 async function api(path,opt={}){
   const q=tenant&&ME&&ME.role==='operator'?(path.includes('?')?'&':'?')+'tenant='+encodeURIComponent(tenant):'';
@@ -422,8 +422,28 @@ $('allgo').onclick=async()=>{const cwes=[...document.querySelectorAll('#allcwes 
   try{const j=await api('/api/scan-all',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({repo,cwes})});$('allm').classList.add('hidden');watch(j.id,'scanall')}
   catch(e){$('allerr').textContent=e.message}};
 
+/* ---------- proof: show the stored result that matches the current selection ---------- */
+const fid=f=>f?`${f.file}:${f.line}:${f.class}`:'';
+function selIdent(){const v=$('pcwe')?.value||'';if(v.startsWith('f:')){const f=(SCAN?.findings||[])[+v.slice(2)];return {f:fid(f),title:f?.title}}return {cwe:v}}
+function matchProofs(){const id=selIdent(),a=$('pas')?.value;
+  return PROOFS.filter(p=>id.f?(p.finding&&fid(p.finding)===id.f):(!p.finding&&p.cwe===id.cwe)).map(p=>({...p,same:p.assistant_model===a}))}
+async function showSelected(){
+  const ms=matchProofs(),m=ms.find(x=>x.same);
+  if(m){if(!PROOF||PROOF.id!==m.id)PROOF=await api('/api/proofs/'+m.id).catch(()=>null);drawProof();return}
+  PROOF=null;const el=$('pout');if(!el)return;const id=selIdent(),al=$('pas').selectedOptions[0]?.textContent||'this assistant';
+  el.innerHTML=`<div class="card"><div class="cbody" style="gap:10px"><div class="cname" style="font-size:.95rem">Not run yet for this selection</div>
+   <div class="lbl">${esc(id.title||ME.scenarios[id.cwe]||id.cwe)} with <b style="color:var(--ink)">${esc(al)}</b> has no stored result. Press <b>Run proof</b> (about 3 minutes); the result is saved and shown here whenever you pick this combination again.</div>
+   ${ms.length?`<div class="lbl" style="color:var(--ink)">Already run for this finding with another assistant:</div><div style="display:flex;gap:8px;flex-wrap:wrap">${ms.map(x=>`<button class="btn sec sm" data-pid="${esc(x.id)}">${esc(x.assistant_label||x.assistant_model)}: ${x.summary.none.vulnerable}/${x.summary.none.n} → ${x.summary.learned.vulnerable}/${x.summary.learned.n}</button>`).join('')}</div>`:''}
+   <button class="btn go sm" id="pgo2" style="align-self:flex-start">${ico('beaker')}Run proof</button></div></div>`;
+  $('pgo2').onclick=()=>$('pgo').click();
+  el.querySelectorAll('[data-pid]').forEach(b=>b.onclick=async()=>{PROOF=await api('/api/proofs/'+b.dataset.pid).catch(()=>null);syncSelects(PROOF);drawProof()});
+}
+function syncSelects(P){if(!P||!$('pcwe'))return;
+  if(P.source){const f=P.source.finding,i=(SCAN?.findings||[]).findIndex(x=>fid(x)===fid(f));if(i>=0)$('pcwe').value='f:'+i}else $('pcwe').value=P.cwe;
+  if(P.assistant_model)$('pas').value=P.assistant_model}
+
 /* ---------- proof ---------- */
-function renderProof(){
+async function renderProof(){
   const gen=Object.entries(ME.scenarios).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('');
   const fnd=(SCAN?.findings||[]).map((f,i)=>[f,i]).filter(([f])=>f.verdict==='true-positive');
   const sc=(fnd.length?`<optgroup label="From this customer's confirmed findings">${fnd.map(([f,i])=>`<option value="f:${i}">${esc(f.title)} (${esc(f.class)}) · ${esc(f.file)}</option>`).join('')}</optgroup><optgroup label="Prepared scenarios">${gen}</optgroup>`:gen);
@@ -434,11 +454,13 @@ function renderProof(){
    <div class="say" style="margin:0"><b>Say this</b>Pick one of <em>this customer's confirmed findings</em>. Foundry turns it into a fresh, ordinary feature request in the same weakness class, then sends it to an AI coding assistant <em>three ways</em>: no rules, generic CodeGuard rules, and the rules <em>learned from real findings</em> (including this customer's pack). Every result is judged <em>blind</em>. If the rules work, the right-hand column drops to zero. <em>The test code is newly generated, not the scanned repo. Small sample: it shows the mechanism, not a statistical claim.</em></div>
    <div id="pout" style="flex:1;min-height:0;display:flex;flex-direction:column;gap:12px"></div>`;
   $('pgo').onclick=async()=>{try{const j=await api('/api/proof',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...($('pcwe').value.startsWith('f:')?(()=>{const i=+$('pcwe').value.slice(2),f=(SCAN.findings||[])[i]||{};return {run_id:SCAN.id,finding_idx:i,repo,file:f.file,line:f.line,fclass:f.class}})():{cwe:$('pcwe').value,repo}),assistant:$('pas').value})});watch(j.id,'proof')}catch(e){setStatus('Not started',e.message,false)}};
-  drawProof();
+  $('pcwe').onchange=showSelected;$('pas').onchange=showSelected;
+  PROOFS=repo?await api('/api/proofs?repo='+encodeURIComponent(repo)).catch(()=>[]):[];
+  if(PROOF){syncSelects(PROOF);drawProof()}else showSelected();
 }
 function drawProof(){const el=$('pout');if(!el)return;const P=PROOF;
   if(!P){el.innerHTML=`<div class="card"><div class="cbody"><div class="empty">${ico('beaker')}No proof yet for ${esc(repo||'this repository')}.<br>Pick a finding above and press <b>Run proof</b> (about 3 minutes).</div></div></div>`;return}
-  if(!P.source)$('pcwe').value=P.cwe;if(P.assistant_model)$('pas').value=P.assistant_model;
+  syncSelects(P);
   const arms=[['none','No rules','The assistant on its own'],['codeguard','Generic CodeGuard rules','Project CodeGuard v1.5 core rules'],['learned','Foundry-learned rules','Core rules + rules synthesized from findings']];
   const vulnSample=(P.trials.find(t=>t.arm==='none'&&t.vulnerable)||P.trials.find(t=>t.vulnerable));
   const safeSample=(P.trials.find(t=>t.arm==='learned'&&t.vulnerable===false&&t.task===vulnSample?.task)||P.trials.find(t=>t.arm==='learned'&&t.vulnerable===false));
@@ -655,7 +677,7 @@ async function poll(){
       if(running&&tab==='scan'){$('r1').innerHTML='<div class="empty">'+ico('search')+(j.kind==='scanall'?'Scanning '+esc((j.step||'').split(':')[0])+'…<br><span class="lbl">'+(j.done||[]).length+' of '+(j.cwes||[]).length+' advisories finished</span>':'Antares is ranking files (5 parallel runs)…')+'</div>'}
     }else if(j.kind==='proof'){
       if($('pnote'))$('pnote').textContent=running?(j.step||''):'';
-      if(j.status==='done'&&j.result){PROOF=j.result;if(tab==='proof')drawProof()}
+      if(j.status==='done'&&j.result){PROOF=j.result;PROOFS=repo?await api('/api/proofs?repo='+encodeURIComponent(repo)).catch(()=>PROOFS):PROOFS;if(tab==='proof')drawProof()}
     }
     if(running)timer=setTimeout(poll,2500);else{timer=null;job=null}
   }catch(e){if(e.message!=='auth')timer=setTimeout(poll,4000)}

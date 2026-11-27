@@ -6,6 +6,7 @@ session, never from request parameters (operators may pass ?tenant=).
 """
 from __future__ import annotations
 
+import re
 import threading
 
 import os
@@ -186,6 +187,21 @@ def scan(body: Scan, tenant: str | None = None, s: dict = Depends(me)):
         raise HTTPException(400, str(e))
     except RuntimeError as e:
         raise HTTPException(409, str(e))
+
+
+@app.get("/api/proofs")
+def proofs(repo: str, tenant: str | None = None, s: dict = Depends(me)):
+    return svc.proof_index(scope(s, tenant), repo)
+
+
+@app.get("/api/proofs/{proof_id}")
+def proof_one(proof_id: str, tenant: str | None = None, s: dict = Depends(me)):
+    if not re.fullmatch(r"[0-9a-f]{8}", proof_id):
+        raise HTTPException(404)
+    d = store.get(f"tenants/{scope(s, tenant)}/proofs/{proof_id}.json")
+    if not d:
+        raise HTTPException(404)
+    return d
 
 
 @app.post("/api/scan-all")

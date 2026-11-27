@@ -592,6 +592,23 @@ def latest_proof(tenant: str, repo: str | None) -> dict | None:
     return None
 
 
+def proof_index(tenant: str, repo: str) -> list[dict]:
+    """Small summaries of the stored proofs for one repository (newest first), so the page can switch between them."""
+    keys = sorted((k for k in store.list_keys(f"tenants/{tenant}/proofs/") if k["Key"].endswith(".json")),
+                  key=lambda k: k["LastModified"], reverse=True)[:40]
+    out = []
+    for k in keys:
+        p = store.get(k["Key"])
+        if not p or (p.get("repo") or (p.get("source") or {}).get("repo")) != repo:
+            continue
+        f = (p.get("source") or {}).get("finding")
+        out.append({"id": p.get("id") or k["Key"].rsplit("/", 1)[1][:-5], "cwe": p.get("cwe"),
+                    "assistant_model": p.get("assistant_model"), "assistant_label": p.get("assistant_label"),
+                    "finished": p.get("finished"), "summary": p.get("summary"),
+                    "finding": {x: f.get(x) for x in ("file", "line", "class", "title")} if f else None})
+    return out
+
+
 def rule_pack(tenant: str) -> list[dict]:
     out = []
     for k in store.list_keys(f"tenants/{tenant}/rules/"):
