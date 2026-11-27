@@ -79,6 +79,11 @@ class GhSettings(BaseModel):
     auto_fix: bool = False
 
 
+class ScanAll(BaseModel):
+    repo: str
+    cwes: list[str] | None = None
+
+
 class Proof(BaseModel):
     cwe: str = "CWE-346"
     assistant: str = "global.anthropic.claude-sonnet-4-6"
@@ -179,6 +184,16 @@ def scan(body: Scan, tenant: str | None = None, s: dict = Depends(me)):
         raise HTTPException(409, str(e))
 
 
+@app.post("/api/scan-all")
+def scan_all(body: ScanAll, tenant: str | None = None, s: dict = Depends(me)):
+    try:
+        return svc.start_scan_all(scope(s, tenant), body.repo, [c.upper() for c in body.cwes] if body.cwes else None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+
+
 @app.post("/api/proof")
 def proof(body: Proof, tenant: str | None = None, s: dict = Depends(me)):
     try:
@@ -201,6 +216,8 @@ def job(job_id: str, s: dict = Depends(me)):
     out["log"] = log
     if j["kind"] == "scan" and j["status"] == "done":
         out["result"] = store.get(f"tenants/{j['tenant']}/runs/{j['id']}.json")
+    if j["kind"] == "scanall" and j["status"] == "done":
+        out["result"] = svc.combined_run(j["tenant"], j["repo"])
     if j["kind"] == "proof" and j["status"] == "done":
         out["result"] = store.get(f"tenants/{j['tenant']}/proofs/{j['id']}.json")
     return out
@@ -222,6 +239,8 @@ def latest(kind: str, tenant: str | None = None, repo: str | None = None, s: dic
     if kind == "runs" and repo:
         meta = store.get(f"tenants/{t}/repos/{repo}/meta.json") or {}
         lr = meta.get("last_run")
+        if lr and lr["id"] == "combined":
+            return svc.combined_run(t, repo)
         return store.get(f"tenants/{t}/runs/{lr['id']}.json") if lr else None
     raise HTTPException(400)
 

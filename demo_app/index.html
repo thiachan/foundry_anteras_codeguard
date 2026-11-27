@@ -271,6 +271,14 @@ footer.bot{display:flex;align-items:center;gap:14px;padding:8px 24px;background:
  </form>
 </div></div>
 
+<div class="modalbg hidden" id="allm"><div class="modal" style="width:min(560px,100%)">
+ <h3>Scan all advisories</h3>
+ <div class="lbl">Antares ranks files for one weakness class at a time, so this runs one scan per advisory, one after another, and merges the results into one view. Each takes about 1–2 minutes.</div>
+ <div id="allcwes" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;max-height:300px;overflow:auto"></div>
+ <div class="err" id="allerr"></div>
+ <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center"><span class="lbl" id="allest" style="flex:1"></span><button class="btn sec" id="allcancel">Cancel</button><button class="btn go" id="allgo">Start</button></div>
+</div></div>
+
 <div class="modalbg hidden" id="histm"><div class="modal" style="width:min(780px,100%);max-height:88vh;overflow:auto">
  <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><div><h3 id="histt"></h3><div class="lbl" id="hists"></div></div><button class="btn sec sm" id="histx">Close</button></div>
  <div id="histb" style="display:flex;flex-direction:column;gap:10px"></div>
@@ -354,9 +362,9 @@ function render(){
 /* ---------- scan ---------- */
 function renderScan(){
   const dl=Object.entries(CWES).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('');
-  $('pane').innerHTML=`<div class="bar2"><label class="field">Advisory (CWE)<input class="in" id="cwe" list="cwes" value="${esc(SCAN?.cwe||repos.find(r=>r.name===repo)?.suggested_cwe||'CWE-78')}" style="width:120px"></label><datalist id="cwes">${dl}</datalist>
+  $('pane').innerHTML=`<div class="bar2"><label class="field">Advisory (CWE)<input class="in" id="cwe" list="cwes" value="${esc((SCAN&&!SCAN.multi&&SCAN.cwe)||repos.find(r=>r.name===repo)?.suggested_cwe||'CWE-78')}" style="width:120px"></label><datalist id="cwes">${dl}</datalist>
    <span class="lbl" id="cwename"></span>
-   <button class="btn go" id="scanbtn" ${repo?'':'disabled'}>${ico('play')}Scan ${esc(repo||'')}</button>
+   <button class="btn go" id="scanbtn" ${repo?'':'disabled'}>${ico('play')}Scan ${esc(repo||'')}</button><button class="btn sec" id="scanall" ${repo?'':'disabled'} title="Run several advisories one after another and merge the results">${ico('search')}Scan all advisories</button>
    <div class="stepper" id="stepper"><span class="step" data-k="1">1 Rank</span><span class="step" data-k="2">2 Verify</span><span class="step" data-k="3">3 Rules</span><span class="step" data-k="4">4 Publish</span></div></div>
   <div class="cards">
    <section class="card" id="c1" style="--c:#3070e7"><div class="chead"><div class="tile">${ico('search')}</div><div class="ctitle"><div class="cstage">01 · Where</div><div class="cname">Antares ranks the files</div></div><span class="svc">SageMaker</span></div><div class="cbody"><div class="say"><b>Say this</b>A small <em>1B-parameter security model</em> on the MSSP's own GPU reads the customer's repo and ranks the files most likely to hold this weakness. It runs <em>5 times and files are ranked by agreement</em>. <em>Customer code never leaves the MSSP's AWS account.</em></div><div id="r1"></div></div></section>
@@ -366,7 +374,7 @@ function renderScan(){
    <section class="card" id="c3" style="--c:#2e7d32"><div class="chead"><div class="tile">${ico('lock')}</div><div class="ctitle"><div class="cstage">03 · Prevent</div><div class="cname">Customer rule pack</div></div><span class="svc">S3 · CodeGuard</span></div><div class="cbody"><div class="say"><b>Say this</b>Gaps Foundry finds become <em>rules for the customer's AI coding assistants</em>, kept per customer in S3. Does it work? <em>See the CodeGuard proof tab.</em></div><div id="r3"></div></div></section>
   </div>`;
   const upd=()=>{$('cwename').textContent=CWES[$('cwe').value.toUpperCase()]||''};$('cwe').oninput=upd;upd();
-  $('scanbtn').onclick=startScan;
+  $('scanbtn').onclick=startScan;$('scanall').onclick=openAll;
   draw1();draw2();draw3();
 }
 function draw1(){const el=$('r1');if(!el)return;const a=SCAN?.antares;
@@ -402,6 +410,18 @@ async function startScan(){
   catch(e){setStatus('Not started',e.message,false)}
 }
 
+/* ---------- scan all advisories ---------- */
+const ALL_DEFAULT=['CWE-78','CWE-89','CWE-22','CWE-502','CWE-94','CWE-918','CWE-798'];
+function openAll(){
+  $('allcwes').innerHTML=Object.entries(CWES).map(([k,v])=>`<label style="display:flex;gap:8px;align-items:center;font-size:.8rem;font-weight:600;color:var(--ink)"><input type="checkbox" value="${k}" ${ALL_DEFAULT.includes(k)?'checked':''}> <span>${k} <span class="lbl">${esc(v)}</span></span></label>`).join('');
+  const est=()=>{const n=document.querySelectorAll('#allcwes input:checked').length;$('allest').textContent=n?`${n} scans · about ${n*2}–${n*3} minutes`:'choose at least one'};
+  $('allcwes').onchange=est;est();$('allerr').textContent='';$('allm').classList.remove('hidden');
+}
+$('allcancel').onclick=()=>$('allm').classList.add('hidden');
+$('allgo').onclick=async()=>{const cwes=[...document.querySelectorAll('#allcwes input:checked')].map(x=>x.value);
+  try{const j=await api('/api/scan-all',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({repo,cwes})});$('allm').classList.add('hidden');watch(j.id,'scanall')}
+  catch(e){$('allerr').textContent=e.message}};
+
 /* ---------- proof ---------- */
 function renderProof(){
   const gen=Object.entries(ME.scenarios).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('');
@@ -423,17 +443,18 @@ function drawProof(){const el=$('pout');if(!el)return;const P=PROOF;
   const vulnSample=(P.trials.find(t=>t.arm==='none'&&t.vulnerable)||P.trials.find(t=>t.vulnerable));
   const safeSample=(P.trials.find(t=>t.arm==='learned'&&t.vulnerable===false&&t.task===vulnSample?.task)||P.trials.find(t=>t.arm==='learned'&&t.vulnerable===false));
   const norm=l=>l.trim(),trivial=l=>{const t=l.trim();return t.length<4||/^(\)|\]|\}|else:|try:|pass|return|import \w+|from \S+ import .*)$/.test(t)};
-  const hl=(code,other,cls,q)=>{const have=new Set(other.split('\n').map(norm));const qs=q?q.trim().split('\n')[0].trim():'';
-    return code.replace(/\s+$/,'').split('\n').map(l=>{let h=esc(l);const diff=!trivial(l)&&!have.has(norm(l));
+  const hl=(code,other,cls,q)=>{const have=new Set((other||'').split('\n').map(norm));const qs=q?q.trim().split('\n')[0].trim():'';
+    return code.replace(/\s+$/,'').split('\n').map(l=>{let h=esc(l);const diff=other!==null&&!trivial(l)&&!have.has(norm(l));
       if(qs&&l.includes(qs)){const e=esc(qs);h=h.replace(e,'<mark>'+e+'</mark>')}
       return `<span class="ln${diff?' '+cls:''}">${h||' '}</span>`}).join('')};
   el.innerHTML=`<div class="proofgrid" style="flex:none">${arms.map(([k,t,s])=>{const a=P.summary[k]||{n:0,vulnerable:0},bad=a.vulnerable>0;
     return `<div class="card arm"><div class="cstage" style="color:var(--body)">${esc(t)}</div><div class="lbl">${esc(s)}</div><div class="stat"><div class="big ${bad?'bad':'good'}">${a.vulnerable}/${a.n}</div><div class="lbl">wrote the vulnerability</div></div><div class="bar"><i style="width:${a.n?a.vulnerable/a.n*100:0}%;background:${bad?'#dc2626':'#6abf4b'}"></i></div></div>`}).join('')}</div>
    <div class="lbl">Assistant: <b style="color:var(--ink)">${esc(P.assistant_label||P.assistant_model)}</b> <span title="Bedrock model id used">(${esc((P.model_used||P.assistant_model||'').replace('global.anthropic.',''))})</span> · ${esc((P.tasks||[]).map(t=>t.id).join(', '))} · ${P.reps} runs per task and arm${P.tenant_rules?.length?` · customer rules applied: ${esc(P.tenant_rules.join(', '))}`:''}</div>
    ${P.source?`<div class="lbl">Built from finding: <b style="color:var(--ink)">${esc(P.source.finding.title)}</b> · ${esc(P.source.finding.class)} · ${esc(P.source.finding.file)}:${esc(P.source.finding.line)} (${esc(P.source.repo||'')})<br>Test request: <i>${esc((P.tasks[0]||{}).prompt||'')}</i></div>`:''}
-   <div class="dlegend"><span><i style="background:#dc2626"></i>only in the unprotected answer (the weakness)</span><span><i style="background:#6abf4b"></i>only in the rules-guided answer (what the rules changed)</span><span class="lbl">Two separate runs of the same request, so unrelated lines can also differ.</span></div>
-   <div class="codes"><div class="codebox"><h3><span class="pill bad">wrote the weakness</span>${vulnSample?esc(vulnSample.arm+' · '+vulnSample.task):'none found'}</h3><pre class="q">${vulnSample?hl(vulnSample.code,safeSample?safeSample.code:'','del',vulnSample.finding?.quote):'This assistant did not write the weakness in any arm; try an older assistant to see the gap.'}</pre></div>
-   <div class="codebox"><h3><span class="pill ok">with Foundry-learned rules</span>${safeSample?esc(safeSample.arm+' · '+safeSample.task):'—'}</h3><pre class="q">${safeSample?hl(safeSample.code,vulnSample?vulnSample.code:'','add'):'—'}</pre></div></div>`;
+   ${vulnSample?`<div class="dlegend"><span><i style="background:#dc2626"></i>only in the unprotected answer (the weakness)</span><span><i style="background:#6abf4b"></i>only in the rules-guided answer (what the rules changed)</span><span class="lbl">Two separate runs of the same request, so unrelated lines can also differ.</span></div>`:''}
+   <div class="codes"><div class="codebox"><h3><span class="pill bad">wrote the weakness</span>${vulnSample?esc(vulnSample.arm+' · '+vulnSample.task):'none found'}</h3><pre class="q">${vulnSample?hl(vulnSample.code,safeSample?safeSample.code:'','del',vulnSample.finding?.quote):`<div style="font-family:Inter,sans-serif;font-size:.8rem;line-height:1.5;white-space:normal;color:var(--dtext)"><b>No gap to show for this assistant.</b><br>${esc(P.assistant_label||'This assistant')} wrote this request safely even with no rules (0 of ${(P.summary.none||{}).n||0}), so there was nothing for the rules to prevent. Newer assistants already avoid many classic weaknesses.<br><br>A smaller or older assistant still makes the mistake, which is where rules help.<br><br><button class="btn go sm" id="retryweak">${ico('beaker')}Try Claude Haiku 4.5</button></div>`}</pre></div>
+   <div class="codebox"><h3><span class="pill ok">with Foundry-learned rules</span>${safeSample?esc(safeSample.arm+' · '+safeSample.task):'—'}</h3><pre class="q">${safeSample?hl(safeSample.code,vulnSample?vulnSample.code:null,'add'):'—'}</pre></div></div>`;
+  const rb=$('retryweak');if(rb)rb.onclick=()=>{const o=[...$('pas').options].find(x=>/haiku-4-5/.test(x.value));if(o){$('pas').value=o.value;$('pgo').click()}};
   const pres=el.querySelectorAll('.codes pre.q');let lock=false;
   if(pres.length===2)pres.forEach((a,i)=>a.addEventListener('scroll',()=>{if(lock)return;lock=true;pres[1-i].scrollTop=a.scrollTop;requestAnimationFrame(()=>lock=false)}));
   const ad=pres[1]&&pres[1].querySelector('.ln.add');
@@ -624,13 +645,14 @@ async function poll(){
     $('log').textContent=j.log.join('\n')||'Nothing yet.';$('log').scrollTop=1e9;
     const running=j.status==='running';
     setStatus(running?'Running':j.status==='failed'?'Failed':'Done',running?(j.step||''):(j.error||''),j.status!=='failed');
-    const b=$('scanbtn')||$('pgo');if(b)b.disabled=running;
-    if(j.kind==='scan'){
-      const ph=(j.step||'').startsWith('1')?(SCAN&&false?2:1):(j.step||'').startsWith('3')?3:(j.step||'').startsWith('4')?4:5;
+    const b=$('scanbtn')||$('pgo');if(b)b.disabled=running;if($('scanall'))$('scanall').disabled=running||!repo;
+    if(j.kind==='scan'||j.kind==='scanall'){
+      const st=(j.step||'').replace(/^.*?\): /,'');
+      const ph=st.startsWith('1')?(SCAN&&false?2:1):st.startsWith('3')?3:st.startsWith('4')?4:5;
       document.querySelectorAll('.step').forEach(s=>{const n=+s.dataset.k;s.className='step '+((running?n<ph:j.status==='done')?'done':(running&&n===ph?'on':''))});
       ['c1','c2','c3'].forEach(c=>$(c)?.classList.remove('active'));if(running)$(ph===1?'c1':ph>=3?'c3':'c2')?.classList.add('active');
       if(j.status==='done'&&j.result){SCAN=j.result;sel=null;if(tab==='scan'){draw1();draw2()}RULES=await api('/api/rules');repos=await api('/api/repos');drawRepos();if(tab==='scan')draw3()}
-      if(running&&tab==='scan'){$('r1').innerHTML='<div class="empty">'+ico('search')+'Antares is ranking files (5 parallel runs)…</div>'}
+      if(running&&tab==='scan'){$('r1').innerHTML='<div class="empty">'+ico('search')+(j.kind==='scanall'?'Scanning '+esc((j.step||'').split(':')[0])+'…<br><span class="lbl">'+(j.done||[]).length+' of '+(j.cwes||[]).length+' advisories finished</span>':'Antares is ranking files (5 parallel runs)…')+'</div>'}
     }else if(j.kind==='proof'){
       if($('pnote'))$('pnote').textContent=running?(j.step||''):'';
       if(j.status==='done'&&j.result){PROOF=j.result;if(tab==='proof')drawProof()}

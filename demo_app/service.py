@@ -392,6 +392,97 @@ def _result_doc(job: dict, run_dir: Path, log_text: str) -> dict:
             "findings": findings, "tokens": tokens}
 
 
+# ------------------------------------------------------------------ scan all advisories
+SCAN_ALL_DEFAULT = ["CWE-78", "CWE-89", "CWE-22", "CWE-502", "CWE-94", "CWE-918", "CWE-798"]
+
+
+def start_scan_all(tenant: str, repo: str, cwes: list[str] | None) -> dict:
+    cwes = [c for c in dict.fromkeys(cwes or SCAN_ALL_DEFAULT) if CWE_RE.match(c)][:12]
+    if not cwes:
+        raise ValueError("choose at least one advisory")
+    if repo not in [r["name"] for r in list_repos(tenant)]:
+        raise ValueError("unknown repository")
+    if any(j["kind"] == "scanall" and j["tenant"] == tenant and j["status"] == "running" for j in JOBS.values()):
+        raise RuntimeError("a scan of all advisories is already running")
+    job = {"id": uuid.uuid4().hex[:8], "kind": "scanall", "tenant": tenant, "repo": repo, "cwes": cwes, "done": [],
+           "status": "running", "step": f"{cwes[0]} (1 of {len(cwes)})", "started": time.time(), "finished": None}
+    JOBS[job["id"]] = job
+    threading.Thread(target=_run_scan_all, args=(job,), daemon=True).start()
+    return job
+
+
+def _run_scan_all(job: dict) -> None:
+    t, repo, cwes = job["tenant"], job["repo"], job["cwes"]
+    try:
+        for i, cwe in enumerate(cwes, 1):
+            while True:
+                try:
+                    child = start_scan(t, repo, cwe)
+                    break
+                except RuntimeError:
+                    time.sleep(5)           # another scan holds the lock; wait our turn
+            c = JOBS[child["id"]]
+            while c["status"] == "running":
+                job["step"] = f"{cwe} ({i} of {len(cwes)}): {c.get('step') or ''}"
+                if c.get("log_path"):
+                    job["log_path"] = c["log_path"]
+                time.sleep(3)
+            job["done"].append({"cwe": cwe, "id": child["id"], "status": c["status"], "error": c.get("error")})
+        meta = store.get(_meta_key(t, repo)) or {}
+        comb = combined_run(t, repo)
+        if comb:
+            meta["last_run"] = {"id": "combined", "cwe": comb["cwe"], "finished": time.time(), "files": len(comb["antares"]["files"]),
+                                "findings": sum(1 for f in comb["findings"] if f.get("verdict") == "true-positive"),
+                                "critical": sum(1 for f in comb["findings"] if f.get("verdict") == "true-positive"
+                                                and f.get("severity") in ("critical", "high"))}
+            store.put(_meta_key(t, repo), meta)
+        job["status"] = "done"
+    except Exception as e:  # noqa: BLE001
+        job.update(status="failed", error=str(e)[:300])
+    finally:
+        job["finished"] = time.time()
+        job["step"] = None
+
+
+def combined_run(tenant: str, repo: str) -> dict | None:
+    """One merged view over the latest scan of every advisory run on this repository."""
+    latest: dict[str, dict] = {}
+    for k in sorted(store.list_keys(f"tenants/{tenant}/runs/"), key=lambda k: k["LastModified"]):
+        if k["Key"].endswith(".json"):
+            r = store.get(k["Key"])
+            if r and r.get("repo") == repo and "findings" in r:
+                latest[r["cwe"]] = r
+    if not latest:
+        return None
+    runs = list(latest.values())
+    files: dict[str, dict] = {}
+    for r in runs:
+        for f in r["antares"]["files"]:
+            cur = files.get(f["path"])
+            if not cur or f["votes"] > cur["votes"]:
+                files[f["path"]] = {**f, "cwes": [r["cwe"]]}
+            elif f["votes"] == cur["votes"]:
+                cur["cwes"].append(r["cwe"])
+    rank = {"true-positive": 0, "needs-review": 1}
+    seen: dict[tuple, dict] = {}
+    for r in runs:
+        for f in r["findings"]:
+            key = (f["file"], f["line"])
+            if key not in seen or rank.get(f.get("verdict"), 2) < rank.get(seen[key].get("verdict"), 2):
+                seen[key] = f
+    order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    units = [u for u in (r["antares"].get("units") for r in runs) if u]
+    return {"id": "combined", "tenant": tenant, "repo": repo, "multi": True, "cwes": sorted(latest),
+            "cwe": f"{len(latest)} advisories: " + ", ".join(sorted(latest)),
+            "started": min(r["started"] for r in runs), "finished": max(r["finished"] for r in runs),
+            "antares": {"files": sorted(files.values(), key=lambda f: -f["votes"]),
+                        "seconds": round(sum(r["antares"].get("seconds") or 0 for r in runs), 1),
+                        "units": [max(u[0] for u in units), max(u[1] for u in units)] if units else None, "widened": None},
+            "findings": sorted(seen.values(), key=lambda f: (order.get(f.get("severity"), 4), f["file"], f["line"])),
+            "tokens": sum(r.get("tokens") or 0 for r in runs),
+            "rules_published": sorted({x for r in runs for x in r.get("rules_published", [])})}
+
+
 # ------------------------------------------------------------------ proof
 SCENARIOS = {   # weakness classes where assistants really do err (see docs/PREVENTION.md) -> prepared tasks
     "CWE-346": {"label": "Trusting spoofable proxy headers (CWE-346)", "tasks": ["ip-rate-limit", "office-allowlist"]},
@@ -489,7 +580,8 @@ def load_model() -> str:
 
 def suggested_cwe(tenant: str, repo: str) -> str:
     meta = store.get(_meta_key(tenant, repo)) or {}
-    return (meta.get("last_run") or {}).get("cwe") or meta.get("suggested_cwe") or "CWE-78"
+    c = (meta.get("last_run") or {}).get("cwe")
+    return c if c and CWE_RE.match(c) else meta.get("suggested_cwe") or "CWE-78"
 
 
 def refresh_github_repo(tenant: str, c: dict) -> None:
