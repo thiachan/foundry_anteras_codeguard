@@ -34,3 +34,6 @@ vendor/codeguard/
 out-pygoat-aws/
 data/
 out-proofs/
+
+# Generated demo job logs (contain account-specific paths)
+out-demo-jobs/
